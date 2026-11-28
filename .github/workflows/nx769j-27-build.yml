@@ -609,12 +609,18 @@ jobs:
         run: |
           set -euo pipefail
           set -x
-          SEED_JSON="$GITHUB_WORKSPACE/seed/nx769j-data.dbr.json"
-          test -f "$SEED_JSON"
-          cat "$SEED_JSON"
-          SEED_UUID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["volume_uuid"].upper())' "$SEED_JSON")"
-          echo "seed volume uuid: $SEED_UUID"
+          ls -l "$GITHUB_WORKSPACE/seed" || true
+          SEED_JSON="$(ls "$GITHUB_WORKSPACE"/seed/*.dbr.json 2>/dev/null | head -1)"
+          if [ -n "$SEED_JSON" ]; then
+            cat "$SEED_JSON"
+            SEED_UUID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["volume_uuid"].upper())' "$SEED_JSON")"
+            echo "seed volume uuid: $SEED_UUID"
+          else
+            SEED_UUID=""
+            echo "::warning title=seed::no seed sidecar in $GITHUB_WORKSPACE/seed; keeping the UUID already in the defconfig"
+          fi
           grep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID' device/configs/nx769j_defconfig
+          if [ -n "$SEED_UUID" ]; then
           python3 - "$SEED_UUID" <<'PY'
           import os, re, sys
           from pathlib import Path
@@ -628,6 +634,7 @@ jobs:
           path.write_text(pattern.sub(f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="{uuid}"', text))
           print(pattern.search(path.read_text()).group(0))
           PY
+          fi
           rm -f device/.config
           cd UniXNU
           ./unixnu defconfig nx769j_defconfig -D ../device --out "$GITHUB_WORKSPACE/out"
