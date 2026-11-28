@@ -638,7 +638,10 @@ jobs:
           rm -f device/.config
           cd UniXNU
           ./unixnu defconfig nx769j_defconfig -D ../device --out "$GITHUB_WORKSPACE/out"
-          grep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID' ../device/.config
+          CFG=$(find "$GITHUB_WORKSPACE/out" -maxdepth 6 -name .config -path '*nx769j/.config' | head -1)
+          echo "generated config: $CFG"
+          test -n "$CFG"
+          grep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID' "$CFG"
 
       - name: Assemble the build tree and install the policies
         run: |
@@ -662,7 +665,8 @@ jobs:
             test -s "$POLICY/$window/manifest.bin"
           done
           ls -lR "$POLICY"
-          grep -n 'CONFIG_XNU_SOURCE_STORAGE' ../device/.config || true
+          CFG=$(find "$GITHUB_WORKSPACE/out" -maxdepth 6 -name .config -path '*nx769j/.config' | head -1)
+          grep -n 'CONFIG_XNU_SOURCE_STORAGE' "$CFG" || true
           df -h /System/Volumes/Data | tail -1 >> ../artifacts/disk-log.txt
 
       - name: Build the kernel
