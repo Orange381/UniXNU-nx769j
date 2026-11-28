@@ -669,6 +669,17 @@ jobs:
           grep -n 'CONFIG_XNU_SOURCE_STORAGE' "$CFG" || true
           df -h /System/Volumes/Data | tail -1 >> ../artifacts/disk-log.txt
 
+      - name: Seed the board sources into the assembled tree
+        run: |
+          set -euo pipefail
+          TREE=$(ls -d "$GITHUB_WORKSPACE"/out/*/ipados-*/nx769j/tree | head -1)
+          for f in BootLog.c BootReset.c BootProcessProbe.c BootUiTraceProbe.c BootProcessWorker.c \
+                   BootWatchdogPolicy.c BootDiagExport.c WifiFirmware.c BluetoothFirmware.c \
+                   SourceStorage.cpp SourceRootPolicies.cpp SourceRootBinding.cpp; do
+            [ -f "$GITHUB_WORKSPACE/UniXNU-nx769j/package/$f" ] && cp -f "$GITHUB_WORKSPACE/UniXNU-nx769j/package/$f" "$TREE/package/$f" || true
+          done
+          ls -l "$TREE/package" | grep -E 'BootLog|SourceStorage' || true
+
       - name: Build the kernel
         run: |
           set -euo pipefail
