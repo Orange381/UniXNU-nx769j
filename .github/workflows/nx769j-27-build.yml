@@ -48,10 +48,9 @@ on:
         description: 'platform seed for the device tree (8 hex digits)'
         required: false
         default: '0xE90FC445'
-      prep_only:
-        description: 'stop after the policies and the Data seed (the Linux host builds the images)'
-        required: false
-        default: 'false'
+  push:
+    paths:
+      - .github/workflows/nx769j-27-build.yml
 
 permissions:
   contents: read
@@ -59,7 +58,7 @@ permissions:
 env:
   GIT_TERMINAL_PROMPT: '0'
   DEVICE_REPOSITORY: Orange381/UniXNU-nx769j
-  DEVICE_REF: main
+  DEVICE_REF: ci/ipados-27
   UNIXNU_REPOSITORY: UniXNU/UniXNU
   UNIXNU_REF: main
   OS_PROFILE: ipados-27.0.1-24A446
@@ -109,19 +108,18 @@ jobs:
 
       - name: Reclaim runner disk
         run: |
-          set -eu
+          set -x
           # A GitHub-hosted macOS runner has 14 GiB of disk in total. The encrypted
           # members, their decrypted images, the seed container and the kernel build
           # all share it, so drop the simulator runtimes: xcrun clang and the
           # iphoneos SDK do not use them.
           df -h /System/Volumes/Data
-          xcrun simctl delete unavailable 2>/dev/null || true
-          sudo rm -rf /Library/Developer/CoreSimulator/Caches/* 2>/dev/null || true
-          sudo rm -rf "$HOME/Library/Developer/CoreSimulator/Devices"/* 2>/dev/null || true
-          sudo rm -rf /Library/Developer/CoreSimulator/Volumes/* 2>/dev/null || true
-          sudo rm -rf "$HOME/Library/Caches/org.swift.swiftpm" 2>/dev/null || true
+          xcrun simctl delete unavailable || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Caches/* || true
+          sudo rm -rf "$HOME/Library/Developer/CoreSimulator/Devices"/* || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Volumes/* || true
+          sudo rm -rf "$HOME/Library/Caches/org.swift.swiftpm" || true
           df -h /System/Volumes/Data
-          mkdir -p artifacts
           df -h /System/Volumes/Data | tail -1 >> artifacts/disk-log.txt
 
       - name: Drop the runner GitHub credential rewriting
@@ -136,7 +134,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Orange381/UniXNU-nx769j
-          ref: ${{ env.DEVICE_REF }}
+          ref: port/ipados-27
           path: device
           fetch-depth: 1
           submodules: false
@@ -151,26 +149,6 @@ jobs:
           fetch-depth: 1
           submodules: false
           persist-credentials: false
-
-      - name: Show what the checkouts produced
-        if: always()
-        run: |
-          df -h /System/Volumes/Data || true
-          for d in device unixnu; do
-            echo "== $d"
-            ls -la "$d" | head -20 || true
-            git -C "$d" rev-parse HEAD 2>&1 || true
-            git -C "$d" status --porcelain 2>&1 | head -5 || true
-            git -C "$d" remote -v 2>&1 || true
-          done
-
-      - name: Fetch the sources the IPSW steps resolve
-        # `ipsw fetch` and `ipsw info` both resolve the SoC module, which lives in the feed cache
-        # that only `unixnu fetch` writes; paying for it here keeps the image work reproducible.
-        run: |
-          set -x
-          cd UniXNU
-          ./unixnu fetch -D ../device --out "$GITHUB_WORKSPACE/out"
 
       - name: Initialise the submodules the build uses
         run: |
@@ -202,16 +180,12 @@ jobs:
           echo "OPENSSL_PREFIX=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
 
       - name: Show the IPSW selection
-        # `unixnu ipsw info` resolves the SoC module, which needs the feed cache
-        # that only `unixnu fetch` creates -- and fetch is deliberately postponed
-        # until after the disk-hungry image work. Print the pins straight from the
-        # job environment instead.
         run: |
           set -x
+          cd UniXNU
+          ./unixnu ipsw info -D ../device --out "$GITHUB_WORKSPACE/out"
           echo "url: $IPSW_URL"
           echo "product: $IPSW_PRODUCT  version: $IPSW_VERSION  build: $IPSW_BUILD"
-          echo "device profile: $(python3 -c "import tomllib,os;d=tomllib.load(open(os.environ['GITHUB_WORKSPACE']+'/device/board.toml','rb'));print(d['board']['os_profile'])")"
-          ls -l "$GITHUB_WORKSPACE/device/board.toml"
 
       # The image work runs before the source fetch: the encrypted members (about
       # 8.5 GiB together) and one decrypted image at a time are the disk peak, and
@@ -421,6 +395,7 @@ jobs:
           echo "OS mount: $MNT"
           test -n "$MNT"
           test -f "$MNT/sbin/launchd"
+          mkdir -p "$GITHUB_WORKSPACE/seed"
           python3 device/scripts/build-data-seed.py \
             --os-mount "$MNT" \
             --output "$GITHUB_WORKSPACE/seed/nx769j-data.dbr" \
@@ -428,7 +403,6 @@ jobs:
             --unixnu "$GITHUB_WORKSPACE/UniXNU" \
             --work "$RUNNER_TEMP/seed-work" 2>&1 | tee "$GITHUB_WORKSPACE/seed/build-data-seed.log"
           ls -l "$GITHUB_WORKSPACE/seed"
-          mkdir -p artifacts
           df -h /System/Volumes/Data | tail -1 >> artifacts/disk-log.txt
 
       - name: Detach the OS volume and drop the seed scratch
@@ -508,7 +482,6 @@ jobs:
               image_bytes=image_bytes, image_sha256=image_sha, raw_bytes=raw_bytes,
               raw_sha256=raw_sha, profile_pin=pin, pins_matched=raw_sha == pin), indent=2) + '\n')
           PY
-          mkdir -p artifacts
           df -h /System/Volumes/Data | tail -1 >> artifacts/disk-log.txt
 
       - name: Sign the SystemOS policy over the raw stream
@@ -630,7 +603,6 @@ jobs:
                   image.unlink()
           PY
           df -h /System/Volumes/Data
-          mkdir -p artifacts
           df -h /System/Volumes/Data | tail -1 >> artifacts/disk-log.txt
 
       - name: Pin the seed volume UUID and select the defconfig
@@ -662,7 +634,6 @@ jobs:
           grep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID' ../device/.config
 
       - name: Fetch the sources and pin the lock
-        if: ${{ inputs.prep_only != 'true' }}
         run: |
           set -euo pipefail
           set -x
@@ -675,7 +646,6 @@ jobs:
           df -h /System/Volumes/Data | tail -1 >> ../artifacts/disk-log.txt
 
       - name: Assemble the build tree and install the policies
-        if: ${{ inputs.prep_only != 'true' }}
         run: |
           set -euo pipefail
           set -x
@@ -701,7 +671,6 @@ jobs:
           df -h /System/Volumes/Data | tail -1 >> ../artifacts/disk-log.txt
 
       - name: Build the kernel
-        if: ${{ inputs.prep_only != 'true' }}
         run: |
           set -euo pipefail
           set -x
@@ -711,7 +680,6 @@ jobs:
           df -h /System/Volumes/Data | tail -1 >> "$GITHUB_WORKSPACE/artifacts/disk-log.txt"
 
       - name: Build the payload
-        if: ${{ inputs.prep_only != 'true' }}
         run: |
           set -euo pipefail
           set -x
@@ -729,7 +697,6 @@ jobs:
           df -h /System/Volumes/Data | tail -1 >> "$GITHUB_WORKSPACE/artifacts/disk-log.txt"
 
       - name: Record the kernel hash
-        if: ${{ inputs.prep_only != 'true' }}
         run: |
           set -euo pipefail
           set -x
@@ -740,7 +707,6 @@ jobs:
           cp "$KERNEL" "$GITHUB_WORKSPACE/artifacts/payload/kernel.macho"
 
       - name: Pack the vendor_boot image when a stock image is supplied
-        if: ${{ inputs.prep_only != 'true' }}
         id: vendor
         run: |
           set -euo pipefail
@@ -769,7 +735,6 @@ jobs:
           INPUT_STOCK_VENDOR_BOOT_URL: ${{ inputs.stock_vendor_boot_url }}
 
       - name: Pack the boot image when a firmware volume is supplied
-        if: ${{ inputs.prep_only != 'true' }}
         id: bootimg
         run: |
           set -euo pipefail
@@ -887,7 +852,6 @@ jobs:
           cat artifacts/build-report.txt
 
       - name: Upload the payload
-        if: ${{ inputs.prep_only != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: nx769j-27-payload
@@ -900,7 +864,7 @@ jobs:
           compression-level: 0
 
       - name: Upload the vendor_boot image
-        if: ${{ inputs.prep_only != 'true' && steps.vendor.outputs.built == 'true' }}
+        if: steps.vendor.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: nx769j-27-vendor-boot
@@ -912,7 +876,7 @@ jobs:
           compression-level: 0
 
       - name: Upload the boot image
-        if: ${{ inputs.prep_only != 'true' && steps.bootimg.outputs.built == 'true' }}
+        if: steps.bootimg.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: nx769j-27-boot

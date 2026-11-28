@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "block_bytes": 4096,
+  "image_bytes": 6016729088,
+  "block_count": 1468928,
+  "volume_uuid": "F914C62A-AD00-47C6-8281-5746291C339A",
+  "generation": 1,
+  "image_sha256": "d5b4873d35c85f96eaafaa31c59602b485afe33b5067eff1af67ba31204cdb4a",
+  "hash_table_sha256": "eccdb04b06e2eac64ce279d0326356c068b41c6f700b59df27ed70baa3183156",
+  "trusted_key_sha256": "52eebe44b24c923f5523426f925855dc76905e0d01d2fdae0f4195c62b4d0fe7",
+  "signature_algorithm": "RSA3072-PKCS1v1.5-SHA256",
+  "signature_verified_by_openssl": true,
+  "image_modified": false,
+  "hardware_tested": false,
+  "boot_root_authenticated": false
+}
