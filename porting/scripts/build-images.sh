@@ -41,7 +41,8 @@ if [ -n "$GPU_ZIP" ]; then
   cp -a "$SRC/." /root/gpu-user-out/
   rm -rf "$DEV/.cache/gpu-user/out"
   ln -sfn /root/gpu-user-out "$DEV/.cache/gpu-user/out"
-  python3 "$DEV/scripts/make-nx769j-gpu-addon.py" "$TRUST" "$GPU_ADDON" "$GPU_TRUST" --clients vktest
+  GPU_CLIENTS=${NX_GPU_CLIENTS:-backboardd,SBRendererService,PosterBoard,iconservicesagent,Preferences,MobileSlideShow,vktest,mtltest}
+  python3 "$DEV/scripts/make-nx769j-gpu-addon.py" "$TRUST" "$GPU_ADDON" "$GPU_TRUST" --clients "$GPU_CLIENTS"
   TRUST_USE=$GPU_TRUST
   ADDON_ARG="--gpu-addon $GPU_ADDON"
 fi

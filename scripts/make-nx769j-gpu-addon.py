@@ -78,7 +78,9 @@ def cdhash(path):
 
 def main():
     args = sys.argv[1:]
-    clients = 'vktest,mtltest'
+    # UIKit processes have to be on this list or the plugin refuses them the
+    # device; the test binaries stay last so a bare run still can self-check.
+    clients = ('backboardd,SBRendererService,PosterBoard,iconservicesagent,Preferences,MobileSlideShow,vktest,mtltest')
     if '--clients' in args:
         at = args.index('--clients')
         clients = args[at + 1]
@@ -100,9 +102,17 @@ def main():
         files.append(('bin/vktest', 0o755, executables[2]))
     if executables[3].is_file():
         files.append(('bin/mtltest', 0o755, executables[3]))
-    kept = {path.name for path in executables if path.is_file()}
-    clients = ','.join(name for name in clients.split(',')
-                       if f'{name}.bundle' not in name and (name in kept or name == 'vktest' and 'vktest' in kept))
+    seen, ordered = set(), []
+    for name in (part.strip() for part in clients.split(',')):
+        if not name or '/' in name or '\\' in name or name.endswith('.bundle'):
+            continue
+        if name in seen:
+            continue
+        seen.add(name)
+        ordered.append(name)
+    clients = ','.join(ordered)
+    if not clients:
+        sys.exit('--clients resolved to an empty allowlist')
     executables = [path for path in executables if path.is_file()]
     body = b''
     for name, mode, path in files:
