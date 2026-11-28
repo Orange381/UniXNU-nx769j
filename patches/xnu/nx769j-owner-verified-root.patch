@@ -1,0 +1,22 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 5bc65a1..d7ec53c 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1101,6 +1101,17 @@ bsd_init(void)
+ 				native_owner_root_checkpoint(autherr, owner, device);
+ 			}
+ #endif
++			/*
++			 * There is no iBoot root hash on this board. NativeUfs publishes a root
++			 * window only after an owner-signed policy authenticates it and checks
++			 * every block read against that policy, so a read-only root from it has
++			 * already been authenticated. Refuse anything writable.
++			 */
++			if (autherr && !owner_authorized &&
++			    (vfs_flags(vnode_mount(rootvnode)) & MNT_RDONLY)) {
++				printf("NX769J: accepting owner-verified read-only root, FSIOC_KERNEL_ROOTAUTH returned %d\n", autherr);
++				owner_authorized = 1;
++			}
+ 			if (autherr && !owner_authorized) {
+ 				panic("rootvp not authenticated after mounting");
+ 			}

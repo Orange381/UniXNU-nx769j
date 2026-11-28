@@ -1,0 +1,21 @@
+diff --git a/EXTERNAL_HEADERS/CodeSignature/Entitlements.h b/EXTERNAL_HEADERS/CodeSignature/Entitlements.h
+new file mode 100644
+index 0000000..c07846a
+--- /dev/null
++++ b/EXTERNAL_HEADERS/CodeSignature/Entitlements.h
+@@ -0,0 +1,15 @@
++/*
++ * Linux/reference-build shim.
++ *
++ * Apple's iPhoneOS SDK ships this header as <CodeSignature/Entitlements.h>;
++ * the XNU tree only carries the CoreEntitlements copy, and the two files are
++ * the same interface. XNU 10063 includes the SDK spelling from
++ * bsd/kern/kern_exec.c and bsd/net/necp_client.c, so provide it here rather
++ * than rewriting those includes.
++ */
++#ifndef _CODE_SIGNATURE_ENTITLEMENTS_SHIM_H_
++#define _CODE_SIGNATURE_ENTITLEMENTS_SHIM_H_
++
++#include <CoreEntitlements/CoreEntitlements.h>
++
++#endif /* _CODE_SIGNATURE_ENTITLEMENTS_SHIM_H_ */

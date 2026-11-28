@@ -1,0 +1,44 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 5fc7721..4a4da3c 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1310,6 +1310,17 @@ bsdinit_task(void)
+ 		extern int nx769j_keystore_publish(void);
+ 		printf("NX769J keystore publish: 0x%x\n", nx769j_keystore_publish());
+ 	}
++	{
++		/* CPU frequency governor (package/cpu/CpuDvfs.cpp, nx769j-dvfs=0 only reports). */
++		extern void nx769j_dvfs_start(void);
++		nx769j_dvfs_start();
++		/* Touch screen (package/touch, off with nx769j-touch=0). */
++		extern void nx769j_touch_start(void);
++		nx769j_touch_start();
++		/* Adreno 750 bring-up thread (package/gpu, nx769j-gpu=<mode>; off by default). */
++		extern void nx769j_gpu_start(void);
++		nx769j_gpu_start();
++	}
+ 	{
+ 		extern void nx769j_heartbeat(void *, wait_result_t);
+ 		thread_t nx769j_thread;
+@@ -1393,6 +1404,21 @@ nx769j_heartbeat(__unused void *arg, __unused wait_result_t wr)
+ 		absolutetime_to_nanoseconds(mach_absolute_time(), &seconds);
+ 		printf("NX769J alive %llus nprocs %d\n", seconds / NSEC_PER_SEC, nprocs);
+ 		nx769j_sample_launchd();
++		static int nx769j_quiet = -1;
++		if (nx769j_quiet < 0) {
++			nx769j_quiet = 0;
++			PE_parse_boot_argn("nx769j-quiet", &nx769j_quiet, sizeof(nx769j_quiet));
++		}
++		if (!nx769j_quiet) {
++			extern void nx769j_smp_report(void);
++			nx769j_smp_report();
++			extern void nx769j_dvfs_report(void);
++			nx769j_dvfs_report();
++			extern void nx769j_touch_report(void);
++			nx769j_touch_report();
++		}
++		extern void nx769j_gpu_report(void);
++		nx769j_gpu_report();
+ 	}
+ }
+ 

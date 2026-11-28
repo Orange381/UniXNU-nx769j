@@ -1,0 +1,21 @@
+# NX769J device series for xnu-12377.121.6 (ipados-27.0.1-24A446).
+#
+# Only the patches that are functionally required are carried here. The 16.5 and
+# 17.7.11 series also contained a large block of diagnostics (userland-trace,
+# launchd-sampler, irq-sampler, user-brk-report, probes, console-mute, the 4K page
+# shift and exec-swap). Those reached into kernel internals that xnu-12377 keeps
+# private (struct vm_shared_region, the 8796-era page-size assumptions) and they
+# only printed information, so they are left behind on port/ipados-17.7.11 and
+# will be reintroduced one at a time once 27 boots.
+nx769j-verbose-text-console.patch
+nx769j-owner-verified-root.patch
+nx769j-keystore-publish.patch
+nx769j-ram-block-personality.patch
+nx769j-display-personality.patch
+nx769j-watchdog-personality.patch
+nx769j-hid-personality.patch
+# The 17.7.11 sources include <CodeSignature/Entitlements.h>, which only the
+# Apple SDK ships; the tree carries CoreEntitlements instead.
+sdk-entitlements-header-shim.patch
+# clang-24 predates the ptrauth "authenticates-null-values" argument.
+nx769j-ptrauth-3arg.patch

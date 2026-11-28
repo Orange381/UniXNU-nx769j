@@ -1,0 +1,58 @@
+# Resolved git sources, written by "unixnu fetch". Local sources are never recorded.
+
+[source."ArmCpu"]
+commit = "9066b53bbc82e92a98ec44a11dd50fd13eaf1a1b"
+
+[source."ArmDTPlatform"]
+commit = "417ff95d6a6e8607ddea9309ec45c3bfd4a67c60"
+
+[source."AvailabilityVersions"]
+commit = "149b1777f3e8c2133042d8e188f72e3adf6a7110"
+
+[source."DarwinBoot"]
+commit = "3325e352d7df68a9f9ad74832ed94a6acbbd7390"
+
+[source."GopFramebuffer"]
+commit = "cf3b42979a9c44219e7bb149543e6fc3388b58ed"
+
+[source."IOHIDFamily"]
+commit = "e31e90a24c27ad6cbe981650d12a1a4124065b03"
+
+[source."IOStorageFamily"]
+commit = "7edb88fbae296fb7c8ce2f64e115e116e566d51c"
+
+[source."ShengUfs"]
+commit = "2b6638be3e5630969e316dd1755065542fcee505"
+
+[source."SoftwareAES"]
+commit = "4a45326da5c2cd6fe6813d79ee43db20805628af"
+
+[source."VerifiedRoot"]
+commit = "def026642c6c6e71be0dea267d989df1d29ddc64"
+
+[source."VirtioMmioBlock"]
+commit = "8ee3a5ab5a3726b0641990228346aec338246eaf"
+
+[source."XnuPrelink"]
+commit = "f876e3ee62e18fc06653dd75ed7dafcfb3950ac0"
+
+[source."corecrypto-2023"]
+commit = "11fba65b12d8830630e248dfa8344caf8b065f26"
+
+[source."edk2"]
+commit = "cfb93724a06ff86ff5ba971413368a7809ee42a5"
+
+[source."libdispatch"]
+commit = "701f4d1a24ae9c6863901bbbb22624b7d1b87321"
+
+[source."libplatform"]
+commit = "b7ed7cf5cf7dd12b98672435db2225a860f199d8"
+
+[source."libpthread"]
+commit = "1f4f5265b319111142f1bf3a27d4484ef5a98314"
+
+[source."sm8550"]
+commit = "2dc650ca76ae38715cd0712e60a44b14fe251745"
+
+[source."xnu"]
+commit = "ac9718fb1af618d5ce8678d0dc6e8a58f252216f"

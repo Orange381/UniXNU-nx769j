@@ -1,0 +1,4 @@
+These are the 20F66 owner policies, copied so that ShengUfs and VerifiedRoot link
+while iPadOS 27 has no userdata image yet. Regenerate them with
+scripts/make-root-policies.py once the 27 OS/SystemOS volumes exist; until then the
+policy authenticates the 16.5 volume UUIDs and no 27 window will match it.
