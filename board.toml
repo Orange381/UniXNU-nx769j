@@ -296,6 +296,34 @@ timeout = 3
 # lists the images built that way.
 kernel_args = ["-v", "debug=0x8", "native-ufs-probe=10"]
 
+# iPhone 18 Pro (iPhone19,2 / V63AP) identity, taken from its own 27.0.1 (24A446)
+# DeviceTree (Firmware/all_flash/DeviceTree.v63ap.im4p): root compatible, model,
+# target-type/sub-type and the /product keys MobileGestalt reads. The 20-byte
+# product-id is the EDT record at 0x05b130.
+[adt.root.string]
+model = "iPhone19,2"
+target-type = "V63"
+target-sub-type = "V63AP"
+unique-model = "V63AP"
+compatible = "V63AP"
+
+[adt.product.string]
+product-name = "iPhone 18 Pro"
+product-description = "iPhone 18 Pro"
+artwork-device-idiom = "phone"
+artwork-display-gamut = "P3"
+wifi-chipset = "proxima"
+baseband-chipset = "int2"
+graphics-featureset-class = "APPLE11"
+graphics-featureset-fallbacks = "APPLE10:APPLE9:APPLE8:APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0"
+
+[adt.product.u32]
+artwork-device-subtype = 2622
+artwork-scale-factor = 3
+
+[adt.product.bytes]
+product-id = "158a9eaeae30e6816d0dcb6ff23092ebb433586d"
+
 [payload.adt]
 chip_id = "207"
 # 3 GiB, the iPhone X RAM size, out of the High RAM region of the firmware map.
