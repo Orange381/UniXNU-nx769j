@@ -1,0 +1,36 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7254,8 +7254,11 @@
+ 	const uint8_t *addon = NULL;
+ 	uint64_t bytes = 0;
+ 	if (!native_ram_block_gpu_addon || !native_ram_block_gpu_addon(&addon, &bytes)) {
++		printf("NX769J addon: no image from the loader (%s)\n",
++		    native_ram_block_gpu_addon ? "empty GpuAddon range" : "driver has no accessor");
+ 		return;
+ 	}
++	printf("NX769J addon: image %u bytes\n", (unsigned)bytes);
+ 	uint32_t count = 0;
+ 	uint64_t total = 0;
+ 	if (bytes < 24 || memcmp(addon, "NGPUADD2", 8)) {
+@@ -7500,7 +7503,11 @@
+ 	if (!PE_parse_boot_argn("sheng-gpu-addon", &enabled, sizeof(enabled)) || enabled != 1) {
+ 		return;
+ 	}
++	printf("NX769J addon: prepare entered\n");
+ 	native_gpu_addon_install(p, scratch);
++	printf("NX769J addon: files %d written %d same %d failed %d error %d\n",
++	    native_gpu_addon_files, native_gpu_addon_written, native_gpu_addon_same, native_gpu_addon_failed,
++	    native_gpu_addon_error);
+ 	static const char extensions_source[] = "/private/var/ngpu/addons", extensions_point[] = "/System/Library/Extensions";
+ 	static const char daemons_source[] = "/private/var/ngpu/daemons", daemons_point[] = "/System/Library/LaunchDaemons";
+ 	native_gpu_addon_mount(p, scratch, 0x400, extensions_source, sizeof(extensions_source), extensions_point,
+@@ -7520,6 +7527,9 @@
+ 	    "7570.iPadOS_17_Flat_Background-1024w-1366h@2x~ipad.ca/assets/J120.HEIC",
+ 	    "/Library/Wallpaper/Collections/iPadOS_17~ipad.wallpaperCollection/Wallpapers/7570.iPadOS_17_Flat-1024w-1366h@2x~ipad.wallpaper/"
+ 	    "7570.iPadOS_17_Flat_Background-1024w-1366h@2x~ipad.ca/J120.png", &native_gpu_addon3_stage, &native_gpu_addon3_status);
++	printf("NX769J addon: mounts ext %d/%d daemons %d/%d wallpaper %d/%d\n",
++	    native_gpu_addon_stage, native_gpu_addon_status, native_gpu_addon2_stage, native_gpu_addon2_status,
++	    native_gpu_addon3_stage, native_gpu_addon3_status);
+ 	native_cryptex_os_view(p, scratch);
+ 	native_gestalt_cache_drop(p, scratch);
+ 	native_ls_store_drop(p, scratch);

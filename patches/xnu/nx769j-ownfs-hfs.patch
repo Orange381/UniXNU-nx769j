@@ -1,0 +1,42 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7848,6 +7848,19 @@
+ 	native_owner_data_seed_base = base;
+ 	native_owner_data_seed_size = size;
+ 	native_owner_data_stage = 1;
++	/* NX769J: the Data seed may be an HFS+ volume (native-ownfs=hfs) instead of
++	 * the APFS container the shipped code assumes. Parse the request here so
++	 * mount() gets the type the seed really is. */
++	char nx_ownfs[32] = {0};
++	int nx_use_tmpfs = 0;
++	int nx_use_hfs = 0;
++	if (PE_parse_boot_argn("native-ownfs", nx_ownfs, sizeof (nx_ownfs))) {
++		if (strcmp (nx_ownfs, "tmpfs") == 0) {
++			nx_use_tmpfs = 1;
++		} else if (strcmp (nx_ownfs, "hfs") == 0) {
++			nx_use_hfs = 1;
++		}
++	}
+ 	strlcpy(native_owner_data_device_path, device_path, sizeof(native_owner_data_device_path));
+ 	uint8_t payload[0x150] = {0};
+ 	user64_addr_t spec = scratch + 0x160;
+@@ -7860,7 +7873,8 @@
+ 	struct mount_args request = {.type = scratch + 0x100, .path = scratch + 0x120,
+ 	    .flags = 0, .data = scratch + 0x200};
+ 	int32_t result = 0;
+-	if ((error = copyout("apfs", request.type, 5)) ||
++	if ((error = copyout(nx_use_tmpfs ? "tmpfs" : nx_use_hfs ? "hfs" : "apfs",
++	    request.type, nx_use_tmpfs ? 6 : nx_use_hfs ? 4 : 5)) ||
+ 	    (error = copyout("/private/var", request.path, 13)) ||
+ 	    (error = copyout(device_path, spec, strlen(device_path) + 1)) ||
+ 	    (error = copyout(payload, request.data, sizeof(payload)))) goto done;
+@@ -7944,7 +7958,7 @@
+ 	native_owner_data_device = actual;
+ 	native_owner_data_readonly = (vfs_flags(data_mount) & MNT_RDONLY) != 0;
+ 	if (actual != device || (vfs_flags(data_mount) & MNT_RDONLY) ||
+-	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
++	    strcmp(vfs_statfs(data_mount)->f_fstypename, nx_use_hfs ? "hfs" : "apfs")) error = EINVAL;
+ 	if (!error) native_owner_data_stage = 4;
+ 	if (!error) native_gpu_addon_prepare(p, scratch);
+ 	if (!error) native_staged_apps_prepare(p, scratch, data_mount);

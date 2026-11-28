@@ -1,0 +1,51 @@
+NX769J: report what the seed mounted at /private/var, and stop treating tzinit
+as a fatal critical exit. Both are diagnostics for the Data-volume bring-up:
+the seed published by the Mi-Silicium board has no timezone dataset, so tzinit
+exits 2 every boot, and the resulting panic hides whatever fails next.
+
+--- a/bsd/kern/kern_exec.c	2026-11-24 18:57:37.590827594 +0800
++++ b/bsd/kern/kern_exec.c	2026-11-24 18:57:37.712302435 +0800
+@@ -7855,6 +7855,23 @@
+ 	error = mount(p, &request, &result);
+ 	if (error) goto done;
+ 	native_owner_data_stage = 3;
++	{
++		/* NX769J: report what the seed actually put under /private/var so that a
++		 * missing timezone dataset can be told apart from a mount fault. */
++		const char *nx_probe[] = {
++			"/private/var", "/private/var/db", "/private/var/db/timezone",
++			"/private/var/db/timezone/zoneinfo", "/private/var/root",
++			"/private/var/mobile", "/private/var/preferences"
++		};
++		for (unsigned nx_i = 0; nx_i < sizeof (nx_probe) / sizeof (nx_probe[0]); nx_i++) {
++			vnode_t nx_vp = NULLVP;
++			int nx_err = vnode_lookup (nx_probe[nx_i], 0, &nx_vp, vfs_context_current ());
++			printf ("NX769J: data probe %s -> %d\n", nx_probe[nx_i], nx_err);
++			if (nx_vp) {
++				vnode_put (nx_vp);
++			}
++		}
++	}
+ 	error = vnode_lookup("/private/var", 0, &data_root, vfs_context_current());
+ 	if (error) goto done;
+ 	mount_t data_mount = vnode_mount(data_root);
+--- a/bsd/kern/kern_exit.c	2026-11-24 18:57:37.595423357 +0800
++++ b/bsd/kern/kern_exit.c	2026-11-24 18:57:37.712857358 +0800
+@@ -1869,8 +1869,15 @@
+ 	 * it reaches the board's IOWatchdog service, so its exit is reported instead
+ 	 * of panicking the system. launchd restarts it on its own throttle.
+ 	 */
+-	if (p->p_crash_behavior != 0 && p != initproc && !strncmp(p->p_name, "watchdogd", sizeof(p->p_name))) {
+-		printf("NX769J: watchdogd exited 0x%x; not fatal on this board\n", rv);
++	if (p->p_crash_behavior != 0 && p != initproc &&
++	    (!strncmp(p->p_name, "watchdogd", sizeof(p->p_name)) ||
++	    !strncmp(p->p_name, "tzinit", sizeof(p->p_name)))) {
++		/* NX769J: neither watchdogd nor tzinit can succeed on this board yet:
++		 * there is no hardware watchdog to feed, and the seed Data volume carries
++		 * no timezone dataset, so tzinit exits 2 every boot. Reporting them
++		 * instead of panicking keeps the boot alive long enough to expose the
++		 * next real failure. */
++		printf("NX769J: %s exited 0x%x; not fatal on this board\n", p->p_name, rv);
+ 		p->p_crash_behavior = 0;
+ 	}
+ 	if (p->p_crash_behavior != 0 || p == initproc) {

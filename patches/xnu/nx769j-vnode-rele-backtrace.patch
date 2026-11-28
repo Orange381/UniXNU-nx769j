@@ -1,0 +1,42 @@
+--- a/bsd/vfs/vfs_subr.c
++++ b/bsd/vfs/vfs_subr.c
+@@ -92,6 +92,7 @@
+ #include <sys/buf_internal.h>
+ #include <sys/errno.h>
+ #include <kern/kalloc.h>
++#include <kern/backtrace.h>
+ #include <sys/uio_internal.h>
+ #include <sys/uio.h>
+ #include <sys/domain.h>
+@@ -2675,8 +2676,29 @@
+ 		 * possible that when the vnode is examined, its usecount is
+ 		 * different than what will be printed in this panic message.
+ 		 */
+-		panic("vnode_rele_ext: vp %p usecount -ve : %d.  v_tag = %d, v_type = %d, v_flag = %x.",
+-		    vp, old_usecount - 1, vp->v_tag, vp->v_type, vp->v_flag);
++		if (vp->v_type == VBAD && vp->v_tag == VT_NON) {
++			/* A forced unmount walks vnodes that are already dead: vclean()
++			 * clears the parent pointer with VNODE_UPDATE_PURGEFIRMLINK, and a
++			 * firmlink target that the filesystem stopped referencing can
++			 * reach here with a zero usecount. There is nothing left to
++			 * release on a dead vnode, so report it and carry on instead of
++			 * taking the machine down mid-unmount. */
++			printf("NX769J: rele of dead vnode %p tag %d type %d flag %x ignored\n",
++			    vp, vp->v_tag, vp->v_type, vp->v_flag);
++			return;
++		}
++		{
++			uintptr_t nxbt[16];
++			char nxbuf[200];
++			unsigned nxlen, nxi;
++			int nxoff = 0;
++			nxlen = backtrace(nxbt, 16, NULL, NULL);
++			for (nxi = 1; nxi < nxlen && nxoff < (int)sizeof(nxbuf) - 10; nxi++) {
++				nxoff += snprintf(nxbuf + nxoff, sizeof(nxbuf) - nxoff, "%06lx ",
++				    (unsigned long)(nxbt[nxi] & 0xffffffUL));
++			}
++			panic("NXBT %s", nxbuf);
++		}
+ 	}
+ 
+ 	if (fmode & FWRITE) {

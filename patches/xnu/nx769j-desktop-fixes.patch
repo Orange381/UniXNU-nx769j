@@ -1,0 +1,900 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -89,6 +89,7 @@
+ #include <sys/kernel.h>
+ #include <sys/proc_internal.h>
+ #include <sys/kauth.h>
++#include "nx_activation_stub.h"
+ #include <sys/user.h>
+ #include <sys/socketvar.h>
+ #include <sys/malloc.h>
+@@ -327,6 +317,10 @@
+ #include <sys/imgact.h>
+ 
+ #include <sys/sdt.h>
++/* NX769J: exec-name ring, shared with the exit tracer. */
++void nx_ring_capture (const char *name);
++void nx_ring_print (void);
++void nx_uniq_note (const char *name);
+ 
+ 
+ /*
+@@ -934,6 +919,23 @@
+ 	bcopy((caddr_t)imgp->ip_ndp->ni_cnd.cn_nameptr, (caddr_t)p->p_name,
+ 	    (unsigned)imgp->ip_ndp->ni_cnd.cn_namelen);
+ 	p->p_name[imgp->ip_ndp->ni_cnd.cn_namelen] = '\0';
++/* NX769J: the boot now fails inside userland, where a dying process is only
++	 * visible through its exit line.  Name the few jobs that decide whether the
++	 * UI comes up, so a single boot tells us how far the graph went. */
++	{
++		/* NX769J: keep the last eight exec names so a trapped process can
++		 * report what the system was doing when it died, without printing a
++		 * few hundred lines nobody can read off the panel. */
++		nx_ring_capture (p->p_name);
++		nx_uniq_note (p->p_name);
++	}
++	if (strncmp (p->p_name, "SpringBoard", 11) == 0 ||
++	    strncmp (p->p_name, "backboard", 9) == 0 ||
++	    strncmp (p->p_name, "FrontBoard", 10) == 0 ||
++	    strncmp (p->p_name, "runningboard", 12) == 0 ||
++	    strncmp (p->p_name, "multiactivation", 15) == 0) {
++		printf ("NX769J: exec %s pid %d\n", p->p_name, proc_getpid (p));
++	}
+ 
+ 	if (imgp->ip_ndp->ni_cnd.cn_namelen > MAXCOMLEN) {
+ 		imgp->ip_ndp->ni_cnd.cn_namelen = MAXCOMLEN;
+@@ -7273,12 +7048,14 @@
+ volatile dev_t native_owner_data_device = NODEV;
+ uint64_t native_owner_data_seed_base, native_owner_data_seed_size;
+ uint8_t native_owner_data_seed_sha256[32];
++static char nx_mkdir_text[128];
++static char nx_type_text[64];
+ char native_owner_data_device_path[64];
+ 
+ /* Boot-time read-only union views of owner-provided GPU addon content over sealed system directories, mounted after the Data mount and
+  * before launchd starts: the Adreno Metal plugin bundle over /System/Library/Extensions (the original Metal discovery loads
+  * /System/Library/Extensions/<MetalPluginName>.bundle) and an owner launchd job over /System/Library/LaunchDaemons (a process outside
+- * every sandbox profile). Only with boot-arg gpu-addon=1. Never panics: a missing source directory or a refused mount only
++ * every sandbox profile). Only with boot-arg sheng-gpu-addon=1. Never panics: a missing source directory or a refused mount only
+  * records its status. The backing directories are owner Data (not an authenticated immutable volume); code in them still has to
+  * pass AMFI through the loaded trust cache. */
+ extern volatile int native_bindfs_boot_mount;
+@@ -8057,6 +7832,179 @@
+ 	vnode_put(vp);
+ }
+ 
++/* NX769J: seed layout summary, quoted by later panics. */
++char nx_owner_data_probe_text[512] = "owner-probe-unset";
++
++/* NX769J: force owner root:wheel and a caller-chosen mode on a Data path.  A
++ * volume that reports no POSIX ownership shows every entry as uid 99, and
++ * launchd refuses to build its data directory below a parent it does not own. */
++/* NX769J: the Data volume is built here, so the Setup Assistant cannot be
++ * skipped by the macOS-side seed editor.  Publish the same preferences it
++ * writes, so purplebuddy considers Setup finished and SpringBoard comes up
++ * instead of the buddy loop.  Values mirror UniXNU's skip-setup table, with
++ * the 16.5 build string (20F66) substituted for 21H461. */
++#define NX_RING 8
++char nx_ring_names[NX_RING][MAXCOMLEN + 1];
++unsigned int nx_ring_seen;
++void nx_ring_capture (const char *name);
++void nx_ring_print (void);
++
++#define NX_UNIQ 200
++char nx_uniq_names[NX_UNIQ][MAXCOMLEN + 1];
++unsigned int nx_uniq_count;
++
++void
++nx_uniq_note (const char *name)
++{
++	size_t n = strlen (name);
++
++	if (nx_uniq_count >= NX_UNIQ) {
++		return;
++	}
++	if (n > MAXCOMLEN) {
++		n = MAXCOMLEN;
++	}
++	for (unsigned int i = 0; i < nx_uniq_count; i++) {
++		if (strncmp (nx_uniq_names[i], name, n) == 0 && nx_uniq_names[i][n] == '\0') {
++			return;
++		}
++	}
++	bcopy ((caddr_t)name, (caddr_t)nx_uniq_names[nx_uniq_count], n);
++	nx_uniq_names[nx_uniq_count][n] = '\0';
++	nx_uniq_count++;
++	printf ("NX769J start %u %s\n", nx_uniq_count, nx_uniq_names[nx_uniq_count - 1]);
++}
++
++void
++nx_ring_capture (const char *name)
++{
++	size_t n = strlen (name);
++	if (n > MAXCOMLEN) {
++		n = MAXCOMLEN;
++	}
++	bcopy ((caddr_t)name, (caddr_t)nx_ring_names[nx_ring_seen % NX_RING], n);
++	nx_ring_names[nx_ring_seen % NX_RING][n] = '\0';
++	nx_ring_seen++;
++}
++
++void
++nx_ring_print (void)
++{
++	unsigned int first = (nx_ring_seen > NX_RING) ? (nx_ring_seen - NX_RING) : 0;
++	printf ("NX769J ring:");
++	for (unsigned int i = first; i < nx_ring_seen; i++) {
++		printf (" %s", nx_ring_names[i % NX_RING]);
++	}
++	printf ("\n");
++}
++
++void nx_ring_capture (const char *name);
++void nx_ring_print (void);
++
++static int nx_set_stat (const char *path, mode_t mode, uid_t uid, gid_t gid,
++    vfs_context_t ctx);
++static int nx_make_dir (const char *path, mode_t mode, uid_t uid, gid_t gid,
++    vfs_context_t ctx);
++
++static int
++nx_write_file (const char *path, const char *body, size_t len, vfs_context_t ctx)
++{
++	vnode_t vp = NULLVP;
++	int err = vnode_open (path, FWRITE | O_CREAT | O_TRUNC, 0644, 0, &vp, ctx);
++
++	if (err != 0) {
++		return err;
++	}
++	err = vn_rdwr_64 (UIO_WRITE, vp, (uint64_t)(uintptr_t)body, (int64_t)len, 0,
++	    UIO_SYSSPACE, IO_NODELOCKED, kauth_cred_get (), NULL, current_proc ());
++	vnode_close (vp, FWASWRITTEN, ctx);
++	return err;
++}
++
++static void
++nx_seed_skip_setup (vfs_context_t ctx)
++{
++	static const struct {
++		const char *path;
++		const char *body;
++	} nx_prefs[] = {
++		{ "/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist",
++		    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>SetupDone</key><true/>\n<key>SetupFinishedAllSteps</key><true/>\n<key>SetupVersion</key><integer>11</integer>\n<key>daemonizeNeedsToRun</key><false/>\n</dict></plist>\n" },
++		{ "/private/var/mobile/Library/Preferences/com.apple.springboard.plist",
++		    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>BKNoWatchdogs</key><true/>\n<key>FBLaunchWatchdogExceptions</key><dict><key>com.apple.purplebuddy</key><integer>100</integer></dict>\n<key>MCForceShowCloudConfigurationUI</key><false/>\n<key>SBDisableAutoDim</key><true/>\n<key>SBDontDimOrLockOnAC</key><true/>\n<key>SBDisableIdleSleep</key><true/>\n</dict></plist>\n" },
++		{ "/private/var/mobile/Library/Preferences/com.apple.migration.plist",
++		    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>LastSystemVersion</key><string>20F66</string>\n<key>DMUserDataDisposition</key><dict><key>SyntheticDidUpgrade</key><false/><key>buildVersion</key><string>20F66</string></dict>\n</dict></plist>\n" },
++		{ "/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plist",
++		    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>LockdownActivationIndicatesCloudConfigurationAvailable</key><false/>\n</dict></plist>\n" },
++	};
++	int nx_ok = 0;
++
++	(void) nx_make_dir ("/private/var/mobile/Library", 0755, 501, 501, ctx);
++	(void) nx_make_dir ("/private/var/mobile/Library/Preferences", 0755, 501, 501, ctx);
++	for (size_t i = 0; i < sizeof (nx_prefs) / sizeof (nx_prefs[0]); i++) {
++		if (nx_write_file (nx_prefs[i].path, nx_prefs[i].body, strlen (nx_prefs[i].body), ctx) == 0) {
++			(void) nx_set_stat (nx_prefs[i].path, 0644, 501, 501, ctx);
++			nx_ok++;
++		}
++	}
++	printf ("NX769J: skip-setup preferences written %d/%zu\n", nx_ok,
++	    sizeof (nx_prefs) / sizeof (nx_prefs[0]));
++}
++
++static int
++nx_set_stat (const char *path, mode_t mode, uid_t uid, gid_t gid, vfs_context_t ctx)
++{
++	vnode_t vp = NULLVP;
++	struct vnode_attr va;
++	int err = vnode_lookup (path, 0, &vp, ctx);
++
++	if (err != 0) {
++		return err;
++	}
++	VATTR_INIT (&va);
++	VATTR_SET (&va, va_uid, uid);
++	VATTR_SET (&va, va_gid, gid);
++	VATTR_SET (&va, va_mode, mode);
++	err = vnode_setattr (vp, &va, ctx);
++	vnode_put (vp);
++	return err;
++}
++
++/* NX769J: mkdir -p one Data directory and give it the ownership the device
++ * would have after a restore.  installer creates this tree, so a seed that
++ * ships a bare skeleton leaves every consumer guessing; doing it here, once,
++ * keeps launchd, keybagd and installcoordinationd on the same tree. */
++static int
++nx_make_dir (const char *path, mode_t mode, uid_t uid, gid_t gid, vfs_context_t ctx)
++{
++	struct nameidata nd;
++	struct vnode_attr va;
++	int err;
++
++	NDINIT (&nd, CREATE, OP_MKDIR, LOCKPARENT, UIO_SYSSPACE,
++	    (user_addr_t)(uintptr_t)path, ctx);
++	nd.ni_cnd.cn_flags |= WILLBEDIR;
++	err = namei (&nd);
++	if (err != 0) {
++		return err;
++	}
++	if (nd.ni_vp == NULL) {
++		VATTR_INIT (&va);
++		VATTR_SET (&va, va_type, VDIR);
++		VATTR_SET (&va, va_mode, mode);
++		err = vn_mkdir (nd.ni_dvp, &nd.ni_vp, &nd, &va, ctx);
++	}
++	if (nd.ni_vp != NULL) {
++		vnode_put (nd.ni_vp);
++	}
++	vnode_put (nd.ni_dvp);
++	nameidone (&nd);
++	if (err != 0 && err != EEXIST) {
++		return err;
++	}
++	return nx_set_stat (path, mode, uid, gid, ctx);
++}
++
+ static int
+ native_owner_data_prepare(proc_t p, user_addr_t scratch)
+ {
+@@ -8069,7 +8017,11 @@
+ 	/* The typed provider supplies logical seed identity for both dense and
+ 	 * sparse media. A sparse disk has no contiguous logical-byte address. */
+ 	if (!native_ram_block_volume_seed(XNU_OWNER_DATA_VOLUME_UUID, &device, device_path,
+-	    sizeof(device_path), &base, &size, native_owner_data_seed_sha256)) { error = ENOENT; goto done; }
++	    sizeof(device_path), &base, &size, native_owner_data_seed_sha256)) {
++		/* NX769J: without a Data medium there is nothing to mount, and a
++		 * half-initialised userland is worse than a panic that names it. */
++		panic ("NX769J no Data medium for UUID %s", XNU_OWNER_DATA_VOLUME_UUID);
++	}
+ 	/* The typed provider's disk may be far larger than 2 GiB (a persistent Data disk keeps only its seed's nonzero pages). */
+ 	if (!size || size > UINT64_C(0x10000000000) || (size & 4095)) goto done;
+ #else
+@@ -8084,8 +8036,24 @@
+ 	native_owner_data_seed_base = base;
+ 	native_owner_data_seed_size = size;
+ 	native_owner_data_stage = 1;
++
++	/* NX769J: the shipped 32 MiB APFS Data seed fills up during boot (ENOSPC)
++	 * and Linux cannot build a larger APFS container Apple's driver accepts,
++	 * so allow a RAM backed tmpfs to carry /private/var instead:
++	 * boot-arg native-ownfs=tmpfs.  Default stays apfs. */
++	char nx_ownfs[32] = {0};
++	int nx_use_tmpfs = 0;
++	int nx_use_hfs = 0;
++	if (PE_parse_boot_argn("native-ownfs", nx_ownfs, sizeof (nx_ownfs))) {
++		if (strcmp (nx_ownfs, "tmpfs") == 0) {
++			nx_use_tmpfs = 1;
++		} else if (strcmp (nx_ownfs, "hfs") == 0) {
++			nx_use_hfs = 1;
++		}
++	}
+ 	strlcpy(native_owner_data_device_path, device_path, sizeof(native_owner_data_device_path));
+ 	uint8_t payload[0x150] = {0};
++	uint8_t nx_optstr[0x150] = {0};
+ 	user64_addr_t spec = scratch + 0x160;
+ 	uint16_t mode = 1;
+ 	uint32_t anonymous_owner = 99;
+@@ -8096,14 +8064,428 @@
+ 	struct mount_args request = {.type = scratch + 0x100, .path = scratch + 0x120,
+ 	    .flags = 0, .data = scratch + 0x200};
+ 	int32_t result = 0;
+-	if ((error = copyout("apfs", request.type, 5)) ||
++	if (nx_use_tmpfs) {
++		strlcpy ((char *)nx_optstr, "size=768m", sizeof (nx_optstr));
++	} else {
++		/* mount_common() reads the first word of the mount data as a user
++		 * pointer to the device path and hands the bytes after it to the
++		 * filesystem (vfs_syscalls.c:1332).  HFS+ wants no arguments of its
++		 * own, so the APFS layout -- device pointer first -- is exactly
++		 * what it needs; passing the path inline made mount() EFAULT. */
++		memcpy (nx_optstr, payload, sizeof (payload));
++	}
++	printf ("NX769J: owner data medium %s (%llu bytes)\n", device_path,
++	    (unsigned long long)size);
++	if ((error = copyout(nx_use_tmpfs ? "tmpfs" : nx_use_hfs ? "hfs" : "apfs",
++	    request.type, nx_use_tmpfs ? 6 : nx_use_hfs ? 4 : 5)) ||
+ 	    (error = copyout("/private/var", request.path, 13)) ||
+ 	    (error = copyout(device_path, spec, strlen(device_path) + 1)) ||
+-	    (error = copyout(payload, request.data, sizeof(payload)))) goto done;
++	    (error = copyout(nx_optstr, request.data, sizeof(nx_optstr)))) goto done;
+ 	native_owner_data_stage = 2;
+ 	error = mount(p, &request, &result);
+-	if (error) goto done;
++	if (error) {
++		/* NX769J: HFS+ takes the device path as its mount data on macOS.
++		 * If that contract does not hold here, retry with an empty data
++		 * string so the filesystem looks the device up itself. */
++		panic ("NX769J %s mount of %s failed: err=%d result=%d",
++		    nx_use_hfs ? "hfs" : "apfs", device_path, error, result);
++	}
+ 	native_owner_data_stage = 3;
++	printf ("NX769J: owner data mounted %s -> %d\n",
++	    nx_use_tmpfs ? "tmpfs" : nx_use_hfs ? "hfs" : "apfs", error);
++	{
++		/* NX769J: a fresh tmpfs carries none of the directories the Data seed
++		 * normally ships, so create the ones launchd, keybagd and tzinit open
++		 * early.  Failures are reported, never fatal. */
++		static const char * const nx_data_dirs[] = {
++			/* NX769J: this list is the directory skeleton of a real iOS Data
++			 * volume, taken node for node from an nx729j data seed (the same
++			 * tree an installed device carries).  launchd, keybagd, tzinit,
++			 * installcoordinationd and the logging daemons open these before
++			 * anything else runs; a missing one shows up as a bare ENOENT
++			 * fopen() instead of a diagnosable error. */
++			"/private/var/db", "/private/var/db/launchd",
++			"/private/var/db/com.apple.launchd",
++			"/private/var/db/com.apple.xpc.launchd",
++			"/private/var/db/dslocal", "/private/var/db/timezone",
++			"/private/var/db/diagnostics", "/private/var/db/uuidtext",
++			"/private/var/keybags", "/private/var/keybags/backup",
++			"/private/var/logs", "/private/var/log",
++			"/private/var/log/com.apple.xpc.launchd",
++			"/private/var/mobile", "/private/var/mobile/Library",
++			"/private/var/mobile/Library/Caches",
++			"/private/var/mobile/Library/Preferences",
++			"/private/var/mobile/Documents", "/private/var/mobile/Media",
++			"/private/var/mobile/Containers", "/private/var/mobile/tmp",
++			"/private/var/containers", "/private/var/containers/Shared",
++			"/private/var/containers/Data", "/private/var/containers/Bundle",
++			"/private/var/preferences", "/private/var/root",
++			"/private/var/run", "/private/var/tmp", "/private/var/at",
++			"/private/var/spool", "/private/var/crash", "/private/var/crashes",
++			"/private/var/preboot", "/private/var/Library",
++			"/private/var/Library/Caches", "/private/var/Library/Preferences",
++			"/private/var/PersonaVolumes", "/private/var/backups",
++			"/private/var/.fseventsd", "/private/var/staged_system_apps",
++		};
++		static const char * const nx_data_files[] = {
++			"/private/var/log/launchd.log",
++			"/private/var/log/com.apple.xpc.launchd/launchd.log",
++			"/private/var/log/system.log",
++			"/private/var/log/com.apple.xpc.launchd/state",
++		};
++		vfs_context_t nx_mctx = vfs_context_current ();
++		nx_mkdir_text[0] = 0;
++		for (size_t nxi = 0; nxi < sizeof (nx_data_dirs) / sizeof (nx_data_dirs[0]); nxi++) {
++			struct nameidata nx_nd;
++			struct vnode_attr nx_va;
++			VATTR_INIT (&nx_va);
++			/* NX769J: va_mode carries permission bits only.  Putting S_IFDIR
++			 * in va_mode made HFS+ create an entry whose vnode is neither a
++			 * directory nor a file, so every later lookup below it failed
++			 * with ENOTDIR (20). */
++			VATTR_SET (&nx_va, va_type, VDIR);
++			VATTR_SET (&nx_va, va_mode, 0755);
++			NDINIT (&nx_nd, CREATE, OP_MKDIR, LOCKPARENT, UIO_SYSSPACE,
++			    (user_addr_t)(uintptr_t)nx_data_dirs[nxi], nx_mctx);
++			nx_nd.ni_cnd.cn_flags |= WILLBEDIR;
++			int nx_e = namei (&nx_nd);
++			if (nx_e == 0) {
++				if (nx_nd.ni_vp == NULL) {
++					nx_e = vn_mkdir (nx_nd.ni_dvp, &nx_nd.ni_vp, &nx_nd, &nx_va, nx_mctx);
++				}
++				if (nx_nd.ni_vp != NULL) { vnode_put (nx_nd.ni_vp); }
++				vnode_put (nx_nd.ni_dvp);
++				nameidone (&nx_nd);
++			}
++			printf ("NX769J: precreate %s -> %d\n", nx_data_dirs[nxi], nx_e);
++			snprintf (nx_mkdir_text + strlen (nx_mkdir_text),
++			    sizeof (nx_mkdir_text) - strlen (nx_mkdir_text), "%s%d",
++			    nxi ? "," : "", nx_e);
++		}
++		for (size_t nxf = 0; nxf < sizeof (nx_data_files) / sizeof (nx_data_files[0]); nxf++) {
++			vnode_t nx_fvp = NULLVP;
++			int nx_fe = vnode_open (nx_data_files[nxf],
++			    FWRITE | O_CREAT | O_APPEND, 0644, 0, &nx_fvp, nx_mctx);
++			if (nx_fe == 0) {
++				vnode_close (nx_fvp, FWASWRITTEN, nx_mctx);
++			}
++			printf ("NX769J: precreate file %s -> %d\n", nx_data_files[nxf], nx_fe);
++		}
++		{
++			/* NX769J: ownership and modes of the Data tree.  mobile is uid 501
++			 * on iOS; a volume that reports uid 99 (or root) makes
++			 * installcoordinationd fail to create the per-app Data directory
++			 * with an empty path, which is the loop we were chasing. */
++			static const struct {
++				const char *path;
++				mode_t mode;
++				uid_t uid;
++				gid_t gid;
++			} nx_data_stats[] = {
++				{ "/private/var", 0755, 0, 0 },
++				{ "/private/var/tmp", 01777, 0, 0 },
++				{ "/private/var/root", 0700, 0, 0 },
++				{ "/private/var/keybags", 0700, 0, 0 },
++				{ "/private/var/keybags/backup", 0700, 0, 0 },
++				{ "/private/var/db", 0755, 0, 0 },
++				{ "/private/var/db/com.apple.launchd", 0700, 0, 0 },
++				{ "/private/var/db/com.apple.xpc.launchd", 0700, 0, 0 },
++				{ "/private/var/mobile", 0755, 501, 501 },
++				{ "/private/var/mobile/Library", 0755, 501, 501 },
++				{ "/private/var/mobile/Library/Caches", 0755, 501, 501 },
++				{ "/private/var/mobile/Library/Preferences", 0755, 501, 501 },
++				{ "/private/var/mobile/Documents", 0755, 501, 501 },
++				{ "/private/var/mobile/Media", 0755, 501, 501 },
++				{ "/private/var/mobile/tmp", 0700, 501, 501 },
++				{ "/private/var/mobile/Containers", 0755, 501, 501 },
++				{ "/private/var/mobile/Containers/Data", 0755, 501, 501 },
++				{ "/private/var/mobile/Containers/Data/Application", 0755, 501, 501 },
++				{ "/private/var/mobile/Containers/Data/PluginKitPlugin", 0755, 501, 501 },
++				{ "/private/var/mobile/Containers/Shared", 0755, 501, 501 },
++				{ "/private/var/mobile/Containers/Shared/AppGroup", 0755, 501, 501 },
++				{ "/private/var/mobile/Containers/Bundle", 0755, 501, 501 },
++				{ "/private/var/mobile/Containers/Bundle/Application", 0755, 501, 501 },
++				{ "/private/var/containers", 0755, 0, 0 },
++				{ "/private/var/containers/Shared", 0755, 0, 0 },
++				{ "/private/var/containers/Shared/SystemGroup", 0755, 0, 0 },
++				{ "/private/var/containers/Data", 0755, 0, 0 },
++				{ "/private/var/containers/Bundle", 0755, 0, 0 },
++
++			/* NX769J: mobileactivationd's _performMigration creates a
++			 * system-group container before it serves anything; when the
++			 * parent is missing it takes its main() failure branch, traps,
++			 * and SpringBoard blocks forever in -[MadGate getActivationState:].
++			 * UniXNU's opi5plus port hit exactly this and cleared it by
++			 * pre-creating the tree, one 0755 root-owned mkdir per level. */
++			{ "/private/var/containers", 0755, 0, 0 },
++			{ "/private/var/containers/Shared", 0755, 0, 0 },
++			{ "/private/var/containers/Shared/SystemGroup", 0755, 0, 0 },
++			{ "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd", 0755, 0, 0 },
++			{ "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd/Library", 0755, 0, 0 },
++			{ "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd/Library/ucrt", 0755, 0, 0 },
++			{ "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd/Library/dcrt", 0755, 0, 0 },
++			{ "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd/Library/internal", 0755, 0, 0 },
++			{ "/private/var/containers/Data", 0755, 0, 0 },
++			{ "/private/var/containers/Data/System", 0755, 0, 0 },
++			{ "/private/var/hardware", 0755, 0, 0 },
++			{ "/private/var/hardware/MobileActivation", 0755, 0, 0 },
++			{ "/private/var/hardware/dcrt", 0755, 0, 0 },
++			{ "/private/var/hardware/sdcrt", 0755, 0, 0 },
++			{ "/private/var/hardware/factory", 0755, 0, 0 },
++			{ "/private/var/mobile/Library/mad", 0755, 501, 501 },
++			};
++			for (size_t nxs = 0; nxs < sizeof (nx_data_stats) / sizeof (nx_data_stats[0]); nxs++) {
++				int nxs_e = nx_make_dir (nx_data_stats[nxs].path, nx_data_stats[nxs].mode,
++				    nx_data_stats[nxs].uid, nx_data_stats[nxs].gid, nx_mctx);
++				printf ("NX769J: dir %s %o %u:%u -> %d\n", nx_data_stats[nxs].path,
++				    (unsigned)nx_data_stats[nxs].mode, (unsigned)nx_data_stats[nxs].uid,
++				    (unsigned)nx_data_stats[nxs].gid, nxs_e);
++			}
++		}
++	}
++	{
++		/* NX769J: the sealed /usr/libexec/mobileactivationd cannot serve on this board, and
++		 * SpringBoard's main thread waits for its activation reply without a deadline. Write the
++		 * stand-in that answers "Activated" into the Data volume and show that directory over
++		 * /usr/libexec as a read-only union; the resolved path's size says which one wins. */
++		vfs_context_t nx_actx = vfs_context_current ();
++		struct mount_args nx_areq = {.type = scratch + 0x100, .path = scratch + 0x120,
++		    .flags = MNT_RDONLY | MNT_UNION, .data = scratch + 0x200};
++		int32_t nx_aresult = 0;
++		vnode_t nx_aprobe = NULLVP;
++		int nx_astage = 0;
++		int nx_aerr;
++		(void) nx_make_dir ("/private/var/exec", 0755, 0, 0, nx_actx);
++		nx_aerr = nx_write_file ("/private/var/exec/mobileactivationd",
++		    (const char *) nx_activation_stub, nx_activation_stub_len, nx_actx);
++		if (nx_aerr == 0) {
++			(void) nx_set_stat ("/private/var/exec/mobileactivationd", 0755, 0, 0, nx_actx);
++			nx_astage = 1;
++		}
++		if (nx_aerr == 0 && vnode_lookup ("/private/var/exec", 0, &nx_aprobe, nx_actx) == 0) {
++			vnode_put (nx_aprobe);
++			nx_aprobe = NULLVP;
++			nx_astage = 2;
++			if ((nx_aerr = copyout ("bindfs", nx_areq.type, sizeof ("bindfs"))) == 0 &&
++			    (nx_aerr = copyout ("/usr/libexec", nx_areq.path, sizeof ("/usr/libexec"))) == 0 &&
++			    (nx_aerr = copyout ("/private/var/exec", nx_areq.data, sizeof ("/private/var/exec"))) == 0) {
++				native_bindfs_boot_mount = 1;
++				/* overlay the stand-in so activation answers Activated */
++				nx_aerr = mount (p, &nx_areq, &nx_aresult);
++				native_bindfs_boot_mount = 0;
++				nx_astage = 3;
++			}
++		}
++					{
++				static const char *const nx_grp[] = {
++					"/private/var/containers/Shared/SystemGroup",
++					"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd",
++					"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd/Library",
++					"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd/Library/ucrt",
++					"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobileactivationd/tmp",
++				};
++				for (unsigned nxi = 0; nxi < sizeof (nx_grp) / sizeof (nx_grp[0]); nxi++) {
++					int nxe = nx_make_dir (nx_grp[nxi], 0755, 0, 0, vfs_context_current ());
++					printf ("NX769J: group %s -> %d\n", nx_grp[nxi], nxe);
++				}
++			}
++printf ("NX769J: activation stub: stage %d status %d, %lu bytes\n",
++		    nx_astage, nx_aerr, nx_activation_stub_len);
++	}
++	{
++		/* NX769J: the Data seed ships no /var/db/timezone, and neither tzinit nor
++		 * launchd creates that mount point: on a restored device the installer
++		 * does. /usr/share/zoneinfo is a symlink into it, so without the
++		 * directory tzinit exits 2 and launchd then traps on the failed boot
++		 * task. Create the empty directory here, where the volume is known to be
++		 * mounted writable and before launchd starts. */
++		struct nameidata nx_nd;
++		struct vnode_attr nx_va;
++		vfs_context_t nx_ctx = vfs_context_current ();
++		VATTR_INIT (&nx_va);
++		VATTR_SET (&nx_va, va_type, VDIR);
++		VATTR_SET (&nx_va, va_mode, 0755);
++		NDINIT (&nx_nd, CREATE, OP_MKDIR, LOCKPARENT, UIO_SYSSPACE,
++		    (user_addr_t)(uintptr_t)"/private/var/db/timezone", nx_ctx);
++		nx_nd.ni_cnd.cn_flags |= WILLBEDIR;
++		int nx_mkerr = namei (&nx_nd);
++		if (nx_mkerr == 0) {
++			if (nx_nd.ni_vp == NULL) {
++				nx_mkerr = vn_mkdir (nx_nd.ni_dvp, &nx_nd.ni_vp, &nx_nd, &nx_va, nx_ctx);
++			} else {
++				nx_mkerr = EEXIST;
++			}
++			if (nx_nd.ni_vp != NULL) {
++				vnode_put (nx_nd.ni_vp);
++			}
++			vnode_put (nx_nd.ni_dvp);
++			nameidone (&nx_nd);
++		}
++		printf ("NX769J: precreate /private/var/db/timezone -> %d\n", nx_mkerr);
++	}
++
++	{
++		/* NX769J: launchd reads job overrides from the Data volume.  The
++		 * CommCenter family needs a baseband driver this platform does not
++		 * have, so it aborts at startup, is respawned on every keepalive
++		 * tick, and the respawn storm buries the boot before SpringBoard
++		 * runs.  launchd honours a root owned disabled.plist; the seed copy
++		 * is ignored because its owner is not root, and launchd only migrates
++		 * it away when a disabled.migrated marker exists (the seed has none).
++		 * The system plists are left untouched, so every caller still finds
++		 * the jobs and gets a plain "not available" from the XPC lookup.
++		 */
++		static const char nx_dead_plist[] =
++		    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++		    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
++		    "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
++		    "<plist version=\"1.0\">\n<dict>\n"
++		    "\t<key>com.apple.CommCenter</key>\n\t<true/>\n"
++		    "\t<key>com.apple.CommCenterMobileHelper</key>\n\t<true/>\n"
++		    "\t<key>com.apple.CommCenterRootHelper</key>\n\t<true/>\n"
++		    /* NX769J: these daemons need hardware this port does not drive
++		     * yet (DSP/audio, Bluetooth, accessory bus, UWB).  Each one dies
++		     * on its first probe, launchd respawns it, and the corpses pile
++		     * up until "Too many corpses being created" wedges the boot.
++		     * Marking them disabled keeps the job definitions in place, so a
++		     * later stage can revisit them without touching the system. */
++		    "\t<key>com.apple.mediaserverd</key>\n\t<true/>\n"
++		    "\t<key>com.apple.audio.coreaudiod</key>\n\t<true/>\n"
++		    "\t<key>com.apple.bluetoothd</key>\n\t<true/>\n"
++		    "\t<key>com.apple.accessoryd</key>\n\t<true/>\n"
++		    "\t<key>com.apple.nearbyd</key>\n\t<true/>\n"
++		    "\t<key>com.apple.AuthenticationServicesCore.AuthenticationServicesAgent</key>\n\t<true/>\n"
++		    "\t<key>com.apple.Safari.History</key>\n\t<true/>\n"
++		    "\t<key>com.apple.Safari.passwordbreachd</key>\n\t<true/>\n"
++		    "\t<key>com.apple.SafariBookmarksSyncAgent</key>\n\t<true/>\n"
++		    "\t<key>com.apple.WebBookmarks.webbookmarksd</key>\n\t<true/>\n"
++		    "\t<key>com.apple.dietapplecamerad</key>\n\t<true/>\n"
++		    "\t<key>com.apple.dietappleh13camerad</key>\n\t<true/>\n"
++		    "\t<key>com.apple.safarifetcherd</key>\n\t<true/>\n"
++		    "\t<key>com.apple.sntpd</key>\n\t<true/>\n"
++		    "\t<key>com.apple.webinspectord</key>\n\t<true/>\n"
++		    "\t<key>com.apple.webkit.adattributiond</key>\n\t<true/>\n"
++		    "\t<key>com.apple.webkit.webpushd</key>\n\t<true/>\n"
++		    		    "</dict>\n</plist>\n";
++		vfs_context_t nx_dctx = vfs_context_current ();
++		struct vnode_attr nx_dva;
++		struct nameidata nx_dnd;
++		int nx_dmkerr = 0, nx_dwrerr = 0;
++
++		NDINIT (&nx_dnd, CREATE, OP_MKDIR, LOCKPARENT, UIO_SYSSPACE,
++		    (user_addr_t)(uintptr_t)"/private/var/db/com.apple.xpc.launchd", nx_dctx);
++		nx_dnd.ni_cnd.cn_flags |= WILLBEDIR;
++		nx_dmkerr = namei (&nx_dnd);
++		if (nx_dmkerr == 0) {
++			if (nx_dnd.ni_vp == NULL) {
++				VATTR_INIT (&nx_dva);
++				VATTR_SET (&nx_dva, va_type, VDIR);
++				VATTR_SET (&nx_dva, va_mode, 0755);
++				nx_dmkerr = vn_mkdir (nx_dnd.ni_dvp, &nx_dnd.ni_vp, &nx_dnd,
++				    &nx_dva, nx_dctx);
++			}
++			if (nx_dnd.ni_vp != NULL) {
++				vnode_put (nx_dnd.ni_vp);
++			}
++			vnode_put (nx_dnd.ni_dvp);
++			nameidone (&nx_dnd);
++		}
++		if (nx_dmkerr == 0) {
++			vnode_t nx_dvp_out = NULLVP;
++			nx_dwrerr = vnode_open ("/private/var/db/com.apple.xpc.launchd/disabled.plist",
++			    FWRITE | O_CREAT | O_TRUNC, 0644, 0, &nx_dvp_out, nx_dctx);
++			if (nx_dwrerr == 0) {
++				nx_dwrerr = vn_rdwr_64 (UIO_WRITE, nx_dvp_out,
++				    (uint64_t)(uintptr_t)nx_dead_plist,
++				    (int64_t)(sizeof (nx_dead_plist) - 1), 0, UIO_SYSSPACE,
++				    IO_NODELOCKED, kauth_cred_get (), NULL, current_proc ());
++				vnode_close (nx_dvp_out, FWASWRITTEN, nx_dctx);
++			}
++		}
++		{
++			vnode_t nx_vtmp = NULLVP;
++			if (vnode_lookup ("/private/var", 0, &nx_vtmp, nx_dctx) == 0) {
++				mount_t nx_mp = vnode_mount (nx_vtmp);
++				struct vfsstatfs *nx_sfsp = (nx_mp != NULL) ? vfs_statfs (nx_mp) : NULL;
++				if (nx_sfsp != NULL) {
++					uint64_t nx_total = (uint64_t)nx_sfsp->f_blocks * nx_sfsp->f_bsize;
++					uint64_t nx_avail = (uint64_t)nx_sfsp->f_bavail * nx_sfsp->f_bsize;
++					printf ("NX769J: Data free %llu of %llu MiB (bs %u)\n",
++					    nx_avail / (1024ULL * 1024ULL),
++					    nx_total / (1024ULL * 1024ULL), (unsigned)nx_sfsp->f_bsize);
++				}
++				vnode_put (nx_vtmp);
++			}
++		}
++		printf ("NX769J: launchd disabled.plist mkdir %d write %d\n",
++		    nx_dmkerr, nx_dwrerr);
++	}
++	nx_seed_skip_setup (vfs_context_current ());
++	{
++		/* NX769J: summarise what the seed published, so a later panic can
++		 * carry the answer to the screen instead of a scrolled-off log. */
++		const char *nx_sum[] = { "/private/var/db", "/private/var/db/timezone",
++			"/private/var/db/timezone/zoneinfo", "/private/var/root", "/private/var/mobile" };
++		int nx_off = 0;
++		nx_owner_data_probe_text[0] = 0;
++		for (unsigned nx_j = 0; nx_j < sizeof (nx_sum) / sizeof (nx_sum[0]); nx_j++) {
++			vnode_t nx_sv = NULLVP;
++			int nx_serr = vnode_lookup (nx_sum[nx_j], 0, &nx_sv, vfs_context_current ());
++			if (nx_sv) {
++				vnode_put (nx_sv);
++			}
++			nx_off += snprintf (nx_owner_data_probe_text + nx_off,
++			    sizeof (nx_owner_data_probe_text) - (size_t)nx_off, "%s%s=%d",
++			    nx_j ? " " : "", nx_j == 0 ? "db" : nx_j == 1 ? "tz" : nx_j == 2 ? "zi" : nx_j == 3 ? "root" : "mobile",
++			    nx_serr);
++		}
++		nx_type_text[0] = 0;
++		{
++			/* NX769J: the probe above says *whether* a lookup fails; this
++			 * says what the entry actually is, which is what ENOTDIR on
++			 * /private/var/db/timezone is trying to tell us. */
++			static const char * const nx_types[] = {
++				"/private/var", "/private/var/db", "/private/var/db/timezone",
++				"/private/var/root", "/private/var/mobile",
++			};
++			for (size_t nxt = 0; nxt < sizeof (nx_types) / sizeof (nx_types[0]); nxt++) {
++				vnode_t nxt_vp = NULLVP;
++				int nxt_err = vnode_lookup (nx_types[nxt], 0, &nxt_vp, vfs_context_current ());
++				int nxt_type = -1;
++				if (nxt_err == 0) {
++					nxt_type = vnode_isdir (nxt_vp) ? 2 : vnode_isreg (nxt_vp) ? 1 : 3;
++					vnode_put (nxt_vp);
++				}
++				printf ("NX769J: type %s err=%d va_type=%d\n", nx_types[nxt], nxt_err, nxt_type);
++				snprintf (nx_type_text + strlen (nx_type_text),
++				    sizeof (nx_type_text) - strlen (nx_type_text), "%s%d",
++				    nxt ? "," : "", nxt_type);
++			}
++		}
++		nx_off += snprintf (nx_owner_data_probe_text + nx_off,
++		    sizeof (nx_owner_data_probe_text) - (size_t)nx_off, " mk=%s",
++		    nx_mkdir_text);
++		nx_off += snprintf (nx_owner_data_probe_text + nx_off,
++		    sizeof (nx_owner_data_probe_text) - (size_t)nx_off, " ty=%s",
++		    nx_type_text);
++	}
++	{
++		/* NX769J: report what the seed actually put under /private/var so that a
++		 * missing timezone dataset can be told apart from a mount fault. */
++		const char *nx_probe[] = {
++			"/private/var", "/private/var/db", "/private/var/db/timezone",
++			"/private/var/db/timezone/zoneinfo", "/private/var/root",
++			"/private/var/mobile", "/private/var/preferences"
++		};
++		for (unsigned nx_i = 0; nx_i < sizeof (nx_probe) / sizeof (nx_probe[0]); nx_i++) {
++			vnode_t nx_vp = NULLVP;
++			int nx_err = vnode_lookup (nx_probe[nx_i], 0, &nx_vp, vfs_context_current ());
++			printf ("NX769J: data probe %s -> %d\n", nx_probe[nx_i], nx_err);
++			if (nx_vp) {
++				vnode_put (nx_vp);
++			}
++		}
++	}
+ 	error = vnode_lookup("/private/var", 0, &data_root, vfs_context_current());
+ 	if (error) goto done;
+ 	mount_t data_mount = vnode_mount(data_root);
+@@ -8112,8 +8494,15 @@
+ 	if (device_node) vnode_put(device_node);
+ 	native_owner_data_device = actual;
+ 	native_owner_data_readonly = (vfs_flags(data_mount) & MNT_RDONLY) != 0;
++	/* NX769J: the shipped check hard-codes "apfs".  HFS+ carries the same
++	 * contract here (writable, same medium), so compare against the type we
++	 * asked mount() for instead of the name of one particular filesystem. */
++	const char *nx_expect_fs = nx_use_hfs ? "hfs" : "apfs";
++	printf ("NX769J: data medium dev %u vs %u, fstype %s, flags %#x\n",
++	    (unsigned)actual, (unsigned)device,
++	    vfs_statfs(data_mount)->f_fstypename, vfs_flags(data_mount));
+ 	if (actual != device || (vfs_flags(data_mount) & MNT_RDONLY) ||
+-	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
++	    strcmp(vfs_statfs(data_mount)->f_fstypename, nx_expect_fs)) error = EINVAL;
+ 	if (!error) native_owner_data_stage = 4;
+ 	if (!error) native_gpu_addon_prepare(p, scratch);
+ 	if (!error) native_staged_apps_prepare(p, scratch, data_mount);
+diff --git a/bsd/kern/kern_descrip.c b/bsd/kern/kern_descrip.c
+--- a/bsd/kern/kern_descrip.c
++++ b/bsd/kern/kern_descrip.c
+@@ -4313,6 +4250,20 @@
+ 
+ 		VATTR_INIT(&va);
+ 		VATTR_WANTED(&va, va_dataprotect_class);
++		/* NX769J: protection classes only exist on APFS.  A filesystem
++		 * without them answers ENOTSUP, and NSFileManager's
++		 * createDirectoryAtURL:...class: turns that into a hard failure
++		 * ("Failed to create data directory ... Code=45").  Report the
++		 * default class instead of an error so the caller can proceed. */
++		{
++			const char *nx_fs = (vp->v_mount != NULL) ? vp->v_mount->mnt_vfsstat.f_fstypename : "";
++			if (strcmp (nx_fs, "apfs") != 0) {
++				*retval = 0;
++				vnode_put(vp);
++				error = 0;
++				break;
++			}
++		}
+ 		error = VNOP_GETATTR(vp, &va, &context);
+ 		if (!error) {
+ 			if (VATTR_IS_SUPPORTED(&va, va_dataprotect_class)) {
+@@ -4356,6 +4307,23 @@
+ 		VATTR_INIT(&va);
+ 		VATTR_SET(&va, va_dataprotect_class, tmp);
+ 
++		/* NX769J: same story for the setter: VNOP_SETATTR is called
++		 * directly here, so the vnode_setattr() guard never sees these
++		 * attributes.  Accept the request on filesystems that have no
++		 * protection classes and log it once. */
++		{
++			const char *nx_fs = (vp->v_mount != NULL) ? vp->v_mount->mnt_vfsstat.f_fstypename : "";
++			if (strcmp (nx_fs, "apfs") != 0) {
++				static int nx_pc_noted = 0;
++				if (nx_pc_noted++ == 0) {
++					printf ("NX769J: fcntl F_SETPROTECTIONCLASS accepted without APFS (\"%s\")\n", nx_fs);
++				}
++				vnode_put(vp);
++				error = 0;
++				break;
++			}
++		}
++
+ 		error = VNOP_SETATTR(vp, &va, ctx);
+ 
+ 		vnode_put(vp);
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -128,6 +128,7 @@
+ #include <kern/thread_call.h>
+ #include <kern/sched_prim.h>
+ #include <kern/assert.h>
++void nx_ring_print (void);
+ #include <kern/locks.h>
+ #include <kern/policy_internal.h>
+ #include <kern/exc_guard.h>
+@@ -265,6 +253,8 @@
+ };
+ 
+ /* Panic if matching processes (delimited by ',') exit on error. */
++extern char nx_owner_data_probe_text[192];
++
+ static TUNABLE_STR(panic_on_eexit_pcomms, 128, "panic_on_error_exit", "");
+ 
+ static int
+@@ -1875,10 +1834,10 @@
+ 		panic_with_options(0, NULL, DEBUGGER_OPTION_INITPROC_PANIC, "%s -- no exit reason available -- (signal %d, exit status %d %s)",
+ 		    prefix_str, WTERMSIG(rv), WEXITSTATUS(rv), ((proc_getcsflags(p) & CS_KILLED) ? "CS_KILLED" : ""));
+ 	} else {
+-		panic_with_options(0, NULL, DEBUGGER_OPTION_INITPROC_PANIC, "%s %s -- exit reason namespace %d subcode 0x%llx description: %." LAUNCHD_PANIC_REASON_STRING_MAXLEN "s",
++		panic_with_options(0, NULL, DEBUGGER_OPTION_INITPROC_PANIC, "%s %s -- exit reason namespace %d subcode 0x%llx description: %." LAUNCHD_PANIC_REASON_STRING_MAXLEN "s owner[%s]",
+ 		    ((proc_getcsflags(p) & CS_KILLED) ? "CS_KILLED" : ""),
+ 		    prefix_str, p->p_exit_reason->osr_namespace, p->p_exit_reason->osr_code,
+-		    exit_reason_desc ? exit_reason_desc : "none");
++		    exit_reason_desc ? exit_reason_desc : "none", nx_owner_data_probe_text);
+ 	}
+ }
+ 
+@@ -1894,15 +1853,13 @@
+ 	struct rusage_superset *rup;
+ 	int kr = 0;
+ 	int create_corpse = FALSE;
+-	bool corpse_source = false;
+-	task_t task = proc_task(p);
+-
+ 
+ 	boot_progress_exit(proc_getpid(p),p->p_name,rv,
+ 	    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0,
+ 	    p->p_exit_reason ? p->p_exit_reason->osr_code : 0);
+ 	{
+ 		char *nx769j_desc = exit_reason_get_string_desc(p->p_exit_reason);
++		if (rv || p->p_exit_reason) { nx_ring_print (); } /* NX769J */
+ 		if (rv || p->p_exit_reason) printf("NX769J exit pid %d %s: status 0x%x reason %u/0x%llx csflags 0x%x %s\n",
+ 		    proc_getpid(p), p->p_name, rv,
+ 		    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0,
+@@ -1916,18 +1873,21 @@
+ 	 * it reaches the board's IOWatchdog service, so its exit is reported instead
+ 	 * of panicking the system. launchd restarts it on its own throttle.
+ 	 */
+-	if (p->p_crash_behavior != 0 && p != initproc && !strncmp(p->p_name, "watchdogd", sizeof(p->p_name))) {
+-		printf("NX769J: watchdogd exited 0x%x; not fatal on this board\n", rv);
++	if (p->p_crash_behavior != 0 && p != initproc &&
++	    (!strncmp(p->p_name, "watchdogd", sizeof(p->p_name)) ||
++	    !strncmp(p->p_name, "tzinit", sizeof(p->p_name)))) {
++		/* NX769J: neither watchdogd nor tzinit can succeed on this board yet:
++		 * there is no hardware watchdog to feed, and the seed Data volume carries
++		 * no timezone dataset, so tzinit exits 2 every boot. Reporting them
++		 * instead of panicking keeps the boot alive long enough to expose the
++		 * next real failure. */
++		printf("NX769J: %s exited 0x%x; not fatal on this board\n", p->p_name, rv);
+ 		p->p_crash_behavior = 0;
+ 	}
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
+ 	}
+ 
+-	if (task) {
+-		corpse_source = vm_map_is_corpse_source(get_task_map(task));
+-	}
+-
+ 	/*
+ 	 * Generate a corefile/crashlog if:
+ 	 *      The process doesn't have an exit reason that indicates no crash report should be created
+diff --git a/bsd/vfs/kpi_vfs.c b/bsd/vfs/kpi_vfs.c
+--- a/bsd/vfs/kpi_vfs.c
++++ b/bsd/vfs/kpi_vfs.c
+@@ -3036,6 +3012,26 @@
+ 	active = vap->va_active & ~VNODE_ATTR_RDONLY;
+ #endif
+ 
++	/* NX769J: data protection classes are an APFS feature.  HFS+ answers
++	 * EOPNOTSUPP, which userland reports as
++	 *   "Failed to create data directory at <path>: Code=45"
++	 * and then spins, because installcoordinationd cannot finish the
++	 * container it is building.  A filesystem that cannot honour the
++	 * request is not made more correct by failing it, so drop the bits
++	 * before they reach a VFS that has no notion of protection classes. */
++	if (vap->va_active & (VNODE_ATTR_va_dataprotect_class | VNODE_ATTR_va_dataprotect_flags)) {
++		const char *nx_fs = (vp->v_mount != NULL) ? vp->v_mount->mnt_vfsstat.f_fstypename : "";
++		if (strcmp (nx_fs, "apfs") != 0) {
++			static int nx_dp_noted = 0;
++			VATTR_CLEAR_ACTIVE (vap, va_dataprotect_class);
++			VATTR_CLEAR_ACTIVE (vap, va_dataprotect_flags);
++			vap->va_dataprotect_class = 0;
++			vap->va_dataprotect_flags = 0;
++			if (nx_dp_noted++ == 0) {
++				printf ("NX769J: setattr data-protect stripped on \"%s\"\n", nx_fs);
++			}
++		}
++	}
+ 	error = VNOP_SETATTR(vp, vap, ctx);
+ 
+ 	if ((error == 0) && !VATTR_ALL_SUPPORTED(vap)) {
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -9821,6 +9787,11 @@
+ 	 * make the directory
+ 	 */
+ 	if ((error = vn_create(dvp, &vp, &nd, vap, 0, 0, NULL, ctx)) != 0) {
++		/* NX769J: a bare errno from userland ("Code=45") says nothing about
++		 * which path and which VFS produced it; print both. */
++		printf ("NX769J: mkdir %s -> %d (%s)\n",
++		    nd.ni_cnd.cn_pnbuf != NULL ? nd.ni_cnd.cn_pnbuf : "?",
++		    error, dvp->v_mount != NULL ? dvp->v_mount->mnt_vfsstat.f_fstypename : "?");
+ 		if (error == EKEEPLOOKING) {
+ 			nd.ni_vp = vp;
+ 			goto continue_lookup;

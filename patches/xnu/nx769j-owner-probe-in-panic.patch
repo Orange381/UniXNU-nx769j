@@ -1,0 +1,68 @@
+NX769J: quote the seed layout summary in the initproc panic, and record it
+while the owner-data volume is being prepared. The probe output scrolls off
+the panic screen before anyone can read it, and the layout of the seed
+volume (does /private/var/db exist after the mount?) is the one fact that
+decides whether the seed is usable at all.
+
+--- a/bsd/kern/kern_exec.c	2026-11-24 19:09:35.582696386 +0800
++++ b/bsd/kern/kern_exec.c	2026-11-24 19:09:43.318747482 +0800
+@@ -7808,6 +7808,9 @@
+ 	vnode_put(vp);
+ }
+ 
++/* NX769J: seed layout summary, quoted by later panics. */
++char nx_owner_data_probe_text[192] = "owner-probe-unset";
++
+ static int
+ native_owner_data_prepare(proc_t p, user_addr_t scratch)
+ {
+@@ -7856,6 +7859,25 @@
+ 	if (error) goto done;
+ 	native_owner_data_stage = 3;
+ 	{
++		/* NX769J: summarise what the seed published, so a later panic can
++		 * carry the answer to the screen instead of a scrolled-off log. */
++		const char *nx_sum[] = { "/private/var/db", "/private/var/db/timezone",
++			"/private/var/db/timezone/zoneinfo", "/private/var/root", "/private/var/mobile" };
++		int nx_off = 0;
++		nx_owner_data_probe_text[0] = 0;
++		for (unsigned nx_j = 0; nx_j < sizeof (nx_sum) / sizeof (nx_sum[0]); nx_j++) {
++			vnode_t nx_sv = NULLVP;
++			int nx_serr = vnode_lookup (nx_sum[nx_j], 0, &nx_sv, vfs_context_current ());
++			if (nx_sv) {
++				vnode_put (nx_sv);
++			}
++			nx_off += snprintf (nx_owner_data_probe_text + nx_off,
++			    sizeof (nx_owner_data_probe_text) - (size_t)nx_off, "%s%s=%d",
++			    nx_j ? " " : "", nx_j == 0 ? "db" : nx_j == 1 ? "tz" : nx_j == 2 ? "zi" : nx_j == 3 ? "root" : "mobile",
++			    nx_serr);
++		}
++	}
++	{
+ 		/* NX769J: report what the seed actually put under /private/var so that a
+ 		 * missing timezone dataset can be told apart from a mount fault. */
+ 		const char *nx_probe[] = {
+--- a/bsd/kern/kern_exit.c	2026-11-24 19:09:35.585529273 +0800
++++ b/bsd/kern/kern_exit.c	2026-11-24 19:09:35.676316266 +0800
+@@ -252,6 +252,8 @@
+ };
+ 
+ /* Panic if matching processes (delimited by ',') exit on error. */
++extern char nx_owner_data_probe_text[192];
++
+ static TUNABLE_STR(panic_on_eexit_pcomms, 128, "panic_on_error_exit", "");
+ 
+ static int
+@@ -1831,10 +1833,10 @@
+ 		panic_with_options(0, NULL, DEBUGGER_OPTION_INITPROC_PANIC, "%s -- no exit reason available -- (signal %d, exit status %d %s)",
+ 		    prefix_str, WTERMSIG(rv), WEXITSTATUS(rv), ((proc_getcsflags(p) & CS_KILLED) ? "CS_KILLED" : ""));
+ 	} else {
+-		panic_with_options(0, NULL, DEBUGGER_OPTION_INITPROC_PANIC, "%s %s -- exit reason namespace %d subcode 0x%llx description: %." LAUNCHD_PANIC_REASON_STRING_MAXLEN "s",
++		panic_with_options(0, NULL, DEBUGGER_OPTION_INITPROC_PANIC, "%s %s -- exit reason namespace %d subcode 0x%llx description: %." LAUNCHD_PANIC_REASON_STRING_MAXLEN "s owner[%s]",
+ 		    ((proc_getcsflags(p) & CS_KILLED) ? "CS_KILLED" : ""),
+ 		    prefix_str, p->p_exit_reason->osr_namespace, p->p_exit_reason->osr_code,
+-		    exit_reason_desc ? exit_reason_desc : "none");
++		    exit_reason_desc ? exit_reason_desc : "none", nx_owner_data_probe_text);
+ 	}
+ }
+ 
