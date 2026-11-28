@@ -19,7 +19,7 @@
 
 还没解决的：
 
-- **GPU 画不出来**。内核侧 `publish` 返回 0、accelerator 注册成功，但没有任何进程连上来（`clients opened` 恒为 0）。插件在 payload 里，挂载路径还在查
+- **GPU 趴窝**。内核侧 `publish` 返回 0、accelerator 注册成功，但没有任何进程连上来（`clients opened` 恒为 0）。插件在 payload 里，挂载路径还在查
 - **Data 卷不稳**。macOS runner 生成的 100 GiB APFS 种子会卡开机 logo（没有 panic，一直在重试）；1 GiB HFS+ 能进桌面但装不了东西。下一步照现有的小米14的仓库改改。
 - **电源键、音量键、电池**。都挂在 PMIC 上，目前只能插着线用。
 - **Wi-Fi、蓝牙、音频**。没开始。
