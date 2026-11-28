@@ -900,8 +900,7 @@ jobs:
           compression-level: 0
 
       - name: Upload the vendor_boot image
-        if: ${{ inputs.prep_only != 'true' }}
-        if: steps.vendor.outputs.built == 'true'
+        if: ${{ inputs.prep_only != 'true' && steps.vendor.outputs.built == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: nx769j-27-vendor-boot
@@ -913,8 +912,7 @@ jobs:
           compression-level: 0
 
       - name: Upload the boot image
-        if: ${{ inputs.prep_only != 'true' }}
-        if: steps.bootimg.outputs.built == 'true'
+        if: ${{ inputs.prep_only != 'true' && steps.bootimg.outputs.built == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: nx769j-27-boot
