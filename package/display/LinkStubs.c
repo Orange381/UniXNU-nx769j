@@ -6,10 +6,29 @@
 #include <mach/kern_return.h>
 #include <mach/kmod.h>
 #include <sys/types.h>
+#include <mach/boolean.h>
+#include <vm/vm_kern.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* The probes archive cannot be linked on this toolchain (its ltmp aliases sit on
+ * the same address as the definitions and ld64 asserts), so the two symbols it
+ * carried live here instead. */
+void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = nullptr;
+
+bool
+ml_static_mfree_prepare(vm_offset_t addr, vm_size_t bytes)
+{
+	(void)addr; (void)bytes;
+	return false;
+}
+
+void nx769j_dvfs_touch(void) {}
+
+__attribute__((weak)) void nx769j_gpu_start(void) {}
+__attribute__((weak)) void nx769j_gpu_report(void) {}
+
 
 int houji_console_muted = 0;
 

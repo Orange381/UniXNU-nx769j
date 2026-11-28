@@ -630,7 +630,7 @@ jobs:
           PY
           rm -f device/.config
           cd UniXNU
-          ./unixnu defconfig nx769j_defconfig -D ../device
+          ./unixnu defconfig nx769j_defconfig -D ../device --out "$GITHUB_WORKSPACE/out"
           grep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID' ../device/.config
 
       - name: Assemble the build tree and install the policies
@@ -638,7 +638,7 @@ jobs:
           set -euo pipefail
           set -x
           cd UniXNU
-          ./unixnu tree -D ../device
+          ./unixnu tree -D ../device --out "$GITHUB_WORKSPACE/out"
           TREE="$(ls -d out/*/"$OS_PROFILE"/*/tree | head -1)"
           echo "tree: $TREE"
           test -d "$TREE"
@@ -664,7 +664,7 @@ jobs:
           set -x
           cd UniXNU
           mkdir -p "$GITHUB_WORKSPACE/artifacts/payload"
-          ./unixnu build kernel -D ../device -j 4 --ipsw "$IPSW_URL" 2>&1 | tee "$GITHUB_WORKSPACE/artifacts/payload/build-kernel.log"
+          ./unixnu build kernel -D ../device -j 4 --out "$GITHUB_WORKSPACE/out" --ipsw "$IPSW_URL" 2>&1 | tee "$GITHUB_WORKSPACE/artifacts/payload/build-kernel.log"
           df -h /System/Volumes/Data | tail -1 >> "$GITHUB_WORKSPACE/artifacts/disk-log.txt"
 
       - name: Build the payload
@@ -675,6 +675,7 @@ jobs:
           SEED="$GITHUB_WORKSPACE/seed/nx769j-data.dbr"
           test -f "$SEED"
           ./unixnu build payload -D ../device \
+            --out "$GITHUB_WORKSPACE/out" \
             --unique-chip-id "${UNIQUE_CHIP_ID}" \
             --ipsw "$IPSW_URL" \
             --data-ramdisk "$SEED" 2>&1 | tee "$GITHUB_WORKSPACE/artifacts/payload/build-payload.log"
@@ -712,6 +713,7 @@ jobs:
           curl -fL --retry 3 -o "$RUNNER_TEMP/stock_vendor_boot.img" "$STOCK_URL"
           shasum -a 256 "$RUNNER_TEMP/stock_vendor_boot.img"
           ./unixnu vendor_boot -D ../device \
+            --out "$GITHUB_WORKSPACE/out" \
             --stock "$RUNNER_TEMP/stock_vendor_boot.img" \
             --ramdisk "$PAYLOAD" \
             --ramdisk-addr "$VENDOR_RAMDISK_ADDR" \
@@ -748,6 +750,7 @@ jobs:
           test -n "$DTB"
           STAGE="$GITHUB_WORKSPACE/artifacts/boot"
           ./unixnu bootimg -D ../device \
+            --out "$GITHUB_WORKSPACE/out" \
             --uefi "$RUNNER_TEMP/uefi" \
             --fd "$RUNNER_TEMP/SILICIUM_UEFI.fd" \
             --dtb "$DTB" \

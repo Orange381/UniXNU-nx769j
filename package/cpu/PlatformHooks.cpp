@@ -16,6 +16,9 @@ extern "C" {
 // ArmCpu installs its own PSCI CPU_OFF handler here when platform-sleep=1. With
 // the variable defined but unassigned, that boot argument switches sleep on and
 // the default keeps it off, which is what a board without a PMGR driver wants.
+// ld64 asserts when a common atom shares its address with the compiler's
+// ltmp alias, so give the hook a real data section instead of __common.
+__attribute__((section("__DATA,__data")))
 void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = nullptr;
 
 // NativeRamBlock calls this only under boot-payload-release=1, to hand the
