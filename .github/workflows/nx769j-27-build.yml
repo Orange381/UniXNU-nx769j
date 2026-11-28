@@ -684,6 +684,12 @@ jobs:
           ls -l "$TREE/package" | grep -E 'BootLog|SourceStorage' || true
           ls -l "$TREE/package" | grep -E 'BootLog|SourceStorage' || true
 
+      - name: Install llvm-objcopy
+        run: |
+          brew install llvm || true
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          "$(brew --prefix llvm)/bin/llvm-objcopy" --version | head -1
+
       - name: Build the kernel
         run: |
           set -euo pipefail
