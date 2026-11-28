@@ -649,7 +649,7 @@ jobs:
           set -x
           cd UniXNU
           ./unixnu tree -D ../device --out "$GITHUB_WORKSPACE/out"
-          TREE="$(ls -d out/*/"$OS_PROFILE"/*/tree | head -1)"
+          TREE="$(ls -d "$GITHUB_WORKSPACE"/out/*/"$OS_PROFILE"/*/tree | head -1)"
           echo "tree: $TREE"
           test -d "$TREE"
           POLICY="$TREE/scripts/policies/$OS_PROFILE"
@@ -690,7 +690,7 @@ jobs:
             --unique-chip-id "${UNIQUE_CHIP_ID}" \
             --ipsw "$IPSW_URL" \
             --data-ramdisk "$SEED" 2>&1 | tee "$GITHUB_WORKSPACE/artifacts/payload/build-payload.log"
-          PAYLOAD="$(ls -d out/*/"$OS_PROFILE"/* | head -1)/payload"
+          PAYLOAD="$(ls -d "$GITHUB_WORKSPACE"/out/*/"$OS_PROFILE"/* | head -1)/payload"
           ls -l "$PAYLOAD"
           cp "$PAYLOAD/payload.img" "$PAYLOAD/payload.json" "$GITHUB_WORKSPACE/artifacts/payload/"
           shasum -a 256 "$GITHUB_WORKSPACE/artifacts/payload/payload.img" | tee "$GITHUB_WORKSPACE/artifacts/payload/payload.img.sha256"
@@ -701,7 +701,7 @@ jobs:
           set -euo pipefail
           set -x
           cd UniXNU
-          KERNEL="$(ls -d out/*/"$OS_PROFILE"/* | head -1)/kernel/kernel.macho"
+          KERNEL="$(ls -d "$GITHUB_WORKSPACE"/out/*/"$OS_PROFILE"/* | head -1)/kernel/kernel.macho"
           test -f "$KERNEL"
           shasum -a 256 "$KERNEL" | tee "$GITHUB_WORKSPACE/artifacts/payload/kernel.macho.sha256"
           cp "$KERNEL" "$GITHUB_WORKSPACE/artifacts/payload/kernel.macho"
@@ -719,7 +719,7 @@ jobs:
           fi
           cd UniXNU
           STAGE="$GITHUB_WORKSPACE/artifacts/vendor-boot"
-          PAYLOAD="$(ls -d out/*/"$OS_PROFILE"/* | head -1)/payload/payload.img"
+          PAYLOAD="$(ls -d "$GITHUB_WORKSPACE"/out/*/"$OS_PROFILE"/* | head -1)/payload/payload.img"
           test -f "$PAYLOAD"
           curl -fL --retry 3 -o "$RUNNER_TEMP/stock_vendor_boot.img" "$STOCK_URL"
           shasum -a 256 "$RUNNER_TEMP/stock_vendor_boot.img"
@@ -755,7 +755,7 @@ jobs:
               "https://github.com/${INPUT_UEFI_REPOSITORY}.git" uefi; }
           ls "$RUNNER_TEMP/uefi/Resources/Scripts/mkbootimg.py"
           cd UniXNU
-          TREE="$(ls -d out/*/"$OS_PROFILE"/*/tree | head -1)"
+          TREE="$(ls -d "$GITHUB_WORKSPACE"/out/*/"$OS_PROFILE"/*/tree | head -1)"
           DTB="$(find "$TREE" "$GITHUB_WORKSPACE/out" -name 'hardware.dtb' -o -name 'nx769j.dtb' 2>/dev/null | head -1)"
           echo "dtb: $DTB"
           test -n "$DTB"
