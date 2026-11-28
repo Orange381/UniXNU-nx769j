@@ -193,12 +193,16 @@ jobs:
           echo "OPENSSL_PREFIX=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
 
       - name: Show the IPSW selection
+        # `unixnu ipsw info` resolves the SoC module, which needs the feed cache
+        # that only `unixnu fetch` creates -- and fetch is deliberately postponed
+        # until after the disk-hungry image work. Print the pins straight from the
+        # job environment instead.
         run: |
           set -x
-          cd UniXNU
-          ./unixnu ipsw info -D ../device --out "$GITHUB_WORKSPACE/out"
           echo "url: $IPSW_URL"
           echo "product: $IPSW_PRODUCT  version: $IPSW_VERSION  build: $IPSW_BUILD"
+          echo "device profile: $(python3 -c "import tomllib,os;d=tomllib.load(open(os.environ['GITHUB_WORKSPACE']+'/device/board.toml','rb'));print(d['board']['os_profile'])")"
+          ls -l "$GITHUB_WORKSPACE/device/board.toml"
 
       # The image work runs before the source fetch: the encrypted members (about
       # 8.5 GiB together) and one decrypted image at a time are the disk peak, and
