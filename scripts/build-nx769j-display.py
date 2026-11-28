@@ -21,7 +21,7 @@ from kernel_target import TRIPLE, check_object  # noqa: E402
 
 DEVICE = Path(os.environ.get('UNIXNU_DEVICE') or ROOT.parent / 'UniXNU-NX769J')
 SOURCES = DEVICE / 'package/display'
-UNITS = ('SweetSurface.cpp', 'SweetFramebuffer.cpp', 'SweetWatchdog.cpp', 'DisplayBoard.cpp')
+UNITS = ('SweetSurface.cpp', 'SweetFramebuffer.cpp', 'SweetWatchdog.cpp', 'DisplayBoard.cpp', 'LinkStubs.c')
 OUT = ROOT / 'build/nx769j-display'
 RECIPE = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
 # The houji sources are written for its own warning set; keep -Werror for what the kernel itself enforces.

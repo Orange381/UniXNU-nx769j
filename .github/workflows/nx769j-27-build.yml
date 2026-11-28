@@ -134,7 +134,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Orange381/UniXNU-nx769j
-          ref: port/ipados-27
+          ref: ${{ env.DEVICE_REF }}
           path: device
           fetch-depth: 1
           submodules: false

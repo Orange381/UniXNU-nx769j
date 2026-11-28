@@ -52,6 +52,7 @@ import json
 from pathlib import Path
 import struct
 import subprocess
+import os
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,6 +113,20 @@ def compile_reference(destination: Path) -> Path:
         index += 1
     command.extend(['-Wno-error', '-I', str(ROOT / 'build/storage-abi/include'), '-I', str(REFER)])
     (OUT / 'reference.compile-command.json').write_text(json.dumps(command, indent=2) + '\n')
+    # native_prelink walks plain arm64 objects; the recipe may carry arm64e.
+    command = [
+        value.replace('--target=arm64e-apple-ios', '--target=arm64-apple-ios')
+        for value in command
+    ]
+    cleaned, index = [], 0
+    while index < len(command):
+        if command[index] == '-arch' and index + 1 < len(command):
+            index += 2      # an explicit -arch arm64e wins over -target; drop it
+            continue
+        cleaned.append(command[index])
+        index += 1
+    command = cleaned
+    command += ['-target', 'arm64-apple-ios' + os.environ.get('UNIXNU_IOS_VERSION', '27.0')]
     result = subprocess.run(command, cwd=record['directory'], stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True)
     (OUT / 'reference.compile.log').write_text(result.stdout or '')
@@ -203,7 +218,9 @@ def main() -> int:
     assembly.write_text(''.join(f'.globl {name}\n.set {name}, {value:#x}\n'
                                for name, value in sorted(bindings.items())))
     obj = OUT / 'original-bindings.o'
-    result = subprocess.run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0',
+    arch = os.environ.get('UNIXNU_XNU_ARCH', 'arm64')
+    ios = os.environ.get('UNIXNU_IOS_VERSION', '17.0')
+    result = subprocess.run(['xcrun', 'clang', '-target', f'{arch}-apple-ios{ios}',
                              '-Werror', '-Wno-incompatible-sysroot', '-c', str(assembly),
                              '-o', str(obj)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True)
