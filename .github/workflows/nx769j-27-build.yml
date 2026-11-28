@@ -48,9 +48,6 @@ on:
         description: 'platform seed for the device tree (8 hex digits)'
         required: false
         default: '0xE90FC445'
-  push:
-    paths:
-      - .github/workflows/nx769j-27-build.yml
 
 permissions:
   contents: read
