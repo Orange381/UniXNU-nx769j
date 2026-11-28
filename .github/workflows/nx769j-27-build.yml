@@ -181,9 +181,8 @@ jobs:
 
       - name: Show the IPSW selection
         run: |
-          set -x
-          cd UniXNU
-          ./unixnu ipsw info -D ../device --out "$GITHUB_WORKSPACE/out"
+          set -eu
+          echo "profile: $(python3 -c "import tomllib;print(tomllib.load(open('device/board.toml','rb'))['os_profile'])")"
           echo "url: $IPSW_URL"
           echo "product: $IPSW_PRODUCT  version: $IPSW_VERSION  build: $IPSW_BUILD"
 
