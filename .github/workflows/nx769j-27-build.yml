@@ -108,19 +108,13 @@ jobs:
 
       - name: Reclaim runner disk
         run: |
-          set -x
-          # A GitHub-hosted macOS runner has 14 GiB of disk in total. The encrypted
-          # members, their decrypted images, the seed container and the kernel build
-          # all share it, so drop the simulator runtimes: xcrun clang and the
-          # iphoneos SDK do not use them.
-          df -h /System/Volumes/Data
-          xcrun simctl delete unavailable || true
-          sudo rm -rf /Library/Developer/CoreSimulator/Caches/* || true
-          sudo rm -rf "$HOME/Library/Developer/CoreSimulator/Devices"/* || true
-          sudo rm -rf /Library/Developer/CoreSimulator/Volumes/* || true
-          sudo rm -rf "$HOME/Library/Caches/org.swift.swiftpm" || true
-          df -h /System/Volumes/Data
-          df -h /System/Volumes/Data | tail -1 >> artifacts/disk-log.txt
+          set -eu
+          df -h / || true
+          for p in /Applications/Xcode_*.app/Contents/Developer/Platforms/iPhoneSimulator.platform \
+                   "$HOME/Library/Developer/CoreSimulator"; do
+            [ -e "$p" ] && sudo rm -rf "$p" 2>/dev/null || true
+          done
+          df -h / || true
 
       - name: Drop the runner GitHub credential rewriting
         run: |
@@ -178,6 +172,13 @@ jobs:
           done
           ipsw version || true
           echo "OPENSSL_PREFIX=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+
+      - name: Fetch the sources and pin the lock
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          ./unixnu fetch -D ../device --out "$GITHUB_WORKSPACE/out"
+          git -C ../device status --porcelain | head -20
 
       - name: Show the IPSW selection
         run: |
@@ -631,18 +632,6 @@ jobs:
           cd UniXNU
           ./unixnu defconfig nx769j_defconfig -D ../device
           grep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID' ../device/.config
-
-      - name: Fetch the sources and pin the lock
-        run: |
-          set -euo pipefail
-          set -x
-          cd UniXNU
-          df -h /System/Volumes/Data
-          ./unixnu fetch -D ../device
-          git -C ../device status --short | head -20 || true
-          git -C ../device diff --stat || true
-          cat ../device/unixnu.lock 2>/dev/null | head -40 || true
-          df -h /System/Volumes/Data | tail -1 >> ../artifacts/disk-log.txt
 
       - name: Assemble the build tree and install the policies
         run: |
