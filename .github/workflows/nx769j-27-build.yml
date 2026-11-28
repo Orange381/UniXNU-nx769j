@@ -170,7 +170,7 @@ jobs:
         run: |
           set -x
           cd UniXNU
-          ./unixnu fetch -D ../device
+          ./unixnu fetch -D ../device --out "$GITHUB_WORKSPACE/out"
 
       - name: Initialise the submodules the build uses
         run: |
