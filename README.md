@@ -2,11 +2,11 @@
 
 红魔 9 Pro（NX769J，SM8650，骁龙 8 Gen 3，Adreno 750）的 UniXNU 移植。
 
-这不是刷机包，也不是能日常用的系统。这是一份"我在这台机器上到底改了什么、为什么这么改"的现场记录：板级配置、内核补丁、驱动源码、CI 脚本，还有一份把每次 panic 都写下来的笔记。
+
 
 如果你也在拿骁龙 8 Gen 3 的手机折腾 iOS，希望这里的东西能让你少走几天弯路。
 
-## 现在跑到哪一步
+## 现在进度
 
 真机验证过的：
 
@@ -14,24 +14,24 @@
 - **原生分辨率铺满**：1116×2480，1:1 像素，不缩放不留黑边。触控、返回手势、应用切换正常。
 - **机型伪装成 iPhone 14 Pro**：设置里显示 iPhone 14 Pro，`MGGetProductType()` 返回 D73AP 的真实 product-id。这一步顺手修好了"关于本机"打不开。
 - **八核 CPU + DVFS**：大小核分组、频率档位、TSENS 结温都有。
-- **Adreno 750 的 GMU 起来了**：SMMU 上下文、GPU 时钟树、GMU 冷启动 + HFI 握手、GX 上电、CP_INIT、zap 加载，十级阶梯一级一级打通过，寄存器读数都在笔记里。
-- **GPU 用户态插件能编出来**：Turnip + metal2vulkan + AdrenoMetal 用 GitHub Actions 的 macOS runner 编出 `NativeAdrenoMetal.bundle`，打进 payload，trust cache 也签好了。
+- **Adreno 750 的 GMU 起来了**：SMMU 上下文、GPU 时钟树、GMU 冷启动 + HFI 握手、GX 上电、CP_INIT、zap 加载，十级阶梯打通过，寄存器读数在笔记里
+- **GPU 用户态插件能编出来**：Turnip + metal2vulkan + AdrenoMetal 用 GitHub Actions 的 macOS runner 编出 `NativeAdrenoMetal.bundle`，打进 payload，trust cache 也签好了
 
 还没解决的：
 
-- **GPU 画不出来**。内核侧 `publish` 返回 0、accelerator 注册成功，但没有任何进程连上来（`clients opened` 恒为 0）。插件在 payload 里，挂载路径还在查。
-- **Data 卷不稳**。macOS runner 生成的 100 GiB APFS 种子会卡开机 logo（没有 panic，一直在重试）；1 GiB HFS+ 能进桌面但装不了东西。下一步照小米 14 那个仓库改 32 GiB HFSX。
+- **GPU 画不出来**。内核侧 `publish` 返回 0、accelerator 注册成功，但没有任何进程连上来（`clients opened` 恒为 0）。插件在 payload 里，挂载路径还在查
+- **Data 卷不稳**。macOS runner 生成的 100 GiB APFS 种子会卡开机 logo（没有 panic，一直在重试）；1 GiB HFS+ 能进桌面但装不了东西。下一步照现有的小米14的仓库改改。
 - **电源键、音量键、电池**。都挂在 PMIC 上，目前只能插着线用。
 - **Wi-Fi、蓝牙、音频**。没开始。
 
-要提醒的是：这台机器上没有"刷坏了再刷回去"这种轻松选项（原因见下一节），所以下面的每一步都是真机反复刷出来的。
+
 
 ## 这台机器的前提
 
-- **Bootloader 必须真解锁**。红魔的 `ro.boot.flash.locked` 是给银行 App 看的假状态，真正的解锁位在 `devinfo` 分区（`/dev/block/sde62`）前 16 字节里，形如 `ANDROID-BOOT!` 开头的一段。
+- **Bootloader 必须解锁**。没解锁怎么刷。
 - **fastboot 是阉割的**：`getvar` 能读，`flash` / `boot` / `set-active` 一律返回 `unknown command`。刷机只有一条路，**9008 + fh_loader**。
-- **会变砖，但能救**。我刷错过一次（动了 `boot_b`），最后靠 firehose 把 PrimaryGPT 写回去救活。救砖步骤在 [docs/porting-notes.md](docs/porting-notes.md) 末尾。
-- **别碰 userdata**。这台机器的数据还在用，所有操作只动 `boot_b` / `vendor_boot_b` / `vbmeta_b`。
+- **会变砖但能救**。我刷错过一次（动了 `boot_b`），最后靠 firehose 把 PrimaryGPT 写回去救活。救砖步骤在 [docs/porting-notes.md](docs/porting-notes.md) 末尾。
+
 
 ## 仓库结构
 
@@ -118,7 +118,7 @@ fh_loader.exe --port=\\.\COM7 --memoryname=ufs --noprompt --power=reset,1
 | `vendor_boot_b` | 632474 | 24576 |
 | `vbmeta_b` | 487438 | 16 |
 
-**不要往 A 槽（`boot_a`）写**，那是原厂留着救命的。也不要碰 `userdata`。
+
 
 进 9008：长按电源 12 秒关机 → 拔线 → 两只手同时按住音量上+下再插线。设备管理器出现 `Qualcomm HS-USB QDLoader 9008 (COM7)` 就是进去了。
 
