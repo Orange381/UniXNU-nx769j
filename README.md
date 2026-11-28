@@ -1,170 +1,151 @@
-# UniXNU-NX769J — iPadOS 27 on the RedMagic 9 Pro
+# UniXNU on RedMagic 9 Pro (NX769J / SM8650)
 
-UniXNU device repository for the **nubia RedMagic 9 series** — RedMagic 9 Pro,
-9 Pro+, 9S Pro and 9S Pro+ — codename **NX769J**, Qualcomm **SM8650**
-("pineapple", Snapdragon 8 Gen 3) with an **Adreno 750**.
+Booting Apple's iOS/iPadOS kernels and userland on the RedMagic 9 Pro (NX769J,
+Snapdragon 8 Gen 3 / SM8650), built on [UniXNU](https://unixnu.com/) with the
+Mu-Silicium UEFI as the boot loader.
 
-UniXNU boots iOS/iPadOS on non-Apple ARM64 hardware through UEFI. This
-repository carries everything that is specific to one board: the device tree,
-the UEFI package, the board drivers (display, GPU, input, CPU, keystore), the
-patch series, the build configuration and the porting record. Shared code lives
-in [UniXNU](https://github.com/UniXNU/UniXNU) and in the component catalog.
+Two tracks live here:
 
-**The repository targets iPadOS 27.0.1 (build 24A446).** The earlier iOS 16.5
-work — which does boot to the SpringBoard desktop — is kept on the
-[`ios16.5`](../../tree/ios16.5) branch and is not the state `main` describes.
+| Branch | Target | State |
+|---|---|---|
+| `main` (this one) | iPadOS 27.0.1 / 24A446, arm64e | kernel + payload work in progress, **never booted on hardware yet** |
+| `ios16.5` | iOS 16.5 / 20F66, arm64 | **boots to the SpringBoard desktop**; release with flashable images below |
 
-## Where it stands
+## iOS 16.5 — what already works
 
-| | |
-| --- | --- |
-| OS target | iPadOS 27.0.1, build **24A446**, `arm64e`, userland Darwin 25.5.0 |
-| Kernel | XNU **12377.121.6** (`ac9718fb…`) + the Darwin 26 syscall/KPI/shared-region patches |
-| Firmware reference | iPad17,3 / `j820ap`, chip_id 33090, board_id 12 (used only for the kernelcache, device tree, trust cache and ROOT bundle list) |
-| Identity forged by the ADT | **iPhone 18 Pro** (`iPhone19,2` / `V63AP`) |
-| Panel | 1116x2480 at 480 dpi, DSI `bf068_rm692h0_6p8_magic9_dsc_cmd` |
-| Storage | UFS 4.0, A/B, 4096-byte logical blocks, `super` 12 GiB, `userdata` LUN0 |
-| Boot path | Mu-Silicium UEFI (`SILICIUM_UEFI.fd`, 3 MiB) → DarwinBoot → XNU |
+Grab the images from
+[`ios16.5-desktop-v1`](https://github.com/Orange381/UniXNU-nx769j/releases/tag/ios16.5-desktop-v1).
 
-| Milestone | 27 (this branch) | 16.5 (`ios16.5`) |
-| --- | --- | --- |
-| Kernel + payload + boot images build | yes, on the macOS CI runner | yes, locally |
-| Reached the SpringBoard desktop | **not yet** | yes |
-| Display | driver is the pre-`fill` revision: 1125x2436 canvas centred on a 1116x2480 panel | `fill` canvas 1179x2556 with the clip fix, full panel |
-| GPU | Adreno 750 bring-up ladder M1–M11 passes; `clients opened` still 0 | same |
-| Wi-Fi / Bluetooth / audio | not started | not started |
-| Power key / battery | not started (needs SPMI + PM8550) | not started |
+- Boots to SpringBoard, touch works, full-screen output with no bars or color stripes
+- Identifies as an iPhone 14 Pro (`iPhone15,2` / `D73AP`); "About" opens
+- Local activation stub, no Apple servers involved
 
-Nothing in this table is a claim about hardware that was not measured: every
-register, partition and device-tree value traces back either to the retail
-partition table of this handset, to the firmware volume dumped from it, or to
-the Apple restore image it is derived from. Where a value is still unknown the
-record says so and gives the command that would extract it.
+Not working yet: **GPU acceleration** (software-rendered UI), Wi-Fi/Bluetooth,
+battery (must stay plugged in), power/volume keys, camera, audio.
 
-## Identity: iPhone 18 Pro, not a guess
+## GPU bring-up status
 
-The ADT tells userland what device it is running on. `MobileGestalt` keys on a
-20-byte `product-id`, not on the model string, so a fake model alone leaves
-`MGGetProductType()` returning "unknown". Every value below was read out of
-`Firmware/all_flash/DeviceTree.v63ap.im4p` inside
-`iPhone19,2_27.0.1_24A446_Restore.ipsw` (range-read, 69 KB, no full download):
+The kernel-side Adreno 750 ladder passes end to end: GCC/GPUCC windows, CX/GX power
+domains, AHB and SMMU clocks, the GMU SMMU context with verified routes, PLL lock plus
+200/260 MHz clocks, GMU cold start with an HFI handshake, CP_INIT and a verified CP
+memory write, zap load/relocate/authenticate, and publishing the
+`NativeAdrenoMetal` accelerator.
 
-```toml
-[adt.root.string]
-model = "iPhone19,2"
-target-type = "V63"
-target-sub-type = "V63AP"
-unique-model = "V63AP"
-compatible = "V63AP"
+Remaining gap: `clients opened` stays at 0 — userland never loads the Metal plugin, so
+compositing and drawing still run on the CPU. Plugin loading plus the client allowlist
+is the next step; performance work comes after.
 
-[adt.product.string]
-product-name = "iPhone 18 Pro"
-product-description = "iPhone 18 Pro"
-artwork-device-idiom = "phone"
-artwork-display-gamut = "P3"
-wifi-chipset = "proxima"
-baseband-chipset = "int2"
-graphics-featureset-class = "APPLE11"
-graphics-featureset-fallbacks = "APPLE10:APPLE9:APPLE8:…:GLES2,0"
+## Flashing (9008 only)
 
-[adt.product.u32]
-artwork-device-subtype = 2622      # 874 pt x 3
-artwork-scale-factor = 3
+This device's fastboot rejects `flash` and `boot` (`unknown command`), so every write
+goes through Qualcomm 9008:
 
-[adt.product.bytes]
-product-id = "158a9eaeae30e6816d0dcb6ff23092ebb433586d"
+1. Power off, hold both volume keys, plug in USB -> `Qualcomm HS-USB QDLoader 9008 (COMx)`
+2. `QSaharaServer.exe -p \\.\COM7 -s 13:C:\flash\prog_ufs_firehose_sm8650_ddr.elf`
+3. `fh_loader.exe --port=\\.\COM7 --memoryname=ufs --noprompt --sendxml=C:\flash\write_boot_b.xml --search_path=C:\flash`
+4. `fh_loader.exe --port=\\.\COM7 --memoryname=ufs --noprompt --power=reset,1`
+
+Only `boot_b` (462810/19672), `vendor_boot_b` (632474/24576) and `vbmeta_b`
+(487438/16) are written, on LUN4 with 4096-byte sectors. **Userdata is never
+touched**, so Android data survives and you can go back by flashing the stock
+`boot`/`vendor_boot`/`vbmeta` images to the same partitions.
+
+## Build
+
+Linux handles most of it (IPSW fetching, UDIF parsing, prelink inputs, payload
+assembly, boot/vendor_boot packing). macOS is still required for AEA decryption of
+the OS members via `/usr/bin/aea`, APFS seed creation with `hdiutil`/`diskutil`,
+and the Metal userland. See `.github/workflows/` for both pipelines.
+
+## Layout
+
+```
+board.toml          device configuration (SoC, ADT identity, partitioning)
+configs/            build config fragments
+dts/                device tree source for this board
+package/            board drivers (display, input, storage personality, GPU)
+patches/            patch series for xnu and the drivers
+scripts/            helpers used while bringing the port up
+porting.toml        structured porting record (13 areas)
+porting/records/    narrative log of the whole bring-up
+docs/               extra notes (see docs/porting-notes.md, docs/troubleshooting.md)
 ```
 
-The logical canvas for this identity is **1206x2622** (402x874 pt at 3x); the
-27 display driver still needs that canvas ported from the 16.5 branch.
+## Credits
 
-## Building
+Upstream UniXNU and Mu-Silicium; the NX769J baseline came from
+[xwsjjctz/UniXNU-NX769J](https://github.com/xwsjjctz/UniXNU-NX769J); the GPU
+approach was informed by the houji ports. No Apple IPSW, firmware, SDK or vendor
+images are redistributed here.
 
-Two halves, because two steps genuinely need macOS:
+---
 
-**1. Kernel, payload and the disk images** (Linux, WSL is fine — this is how
-`main` was produced):
+# 中文
 
-```sh
-cd UniXNU
-export CCACHE="python3 ../UniXNU-NX769J/scripts/compile-records.py"   # no CCACHE, no bootstrap
-unset UNIXNU_XNU_ARCH UNIXNU_IOS_VERSION                              # exporting these breaks the kernel build
-./unixnu fetch   -D ../UniXNU-NX769J
-./unixnu defconfig nx769j_defconfig -D ../UniXNU-NX769J
-./unixnu build kernel  -D ../UniXNU-NX769J -j 8 --ipsw /root/ipsw/24A446.ipsw
-./unixnu build payload -D ../UniXNU-NX769J --uefi /root/unixnu/uefi-sheng --unique-chip-id 0xE90FC445
+把 Apple 的 iOS / iPadOS 内核与用户态跑到红魔9 Pro（NX769J，骁龙 8 Gen3 / SM8650）上，
+底座是 [UniXNU](https://unixnu.com/) + Mu-Silicium UEFI。
+
+仓库里两条线：
+
+| 分支 | 目标 | 状态 |
+|---|---|---|
+| `main`（当前） | iPadOS 27.0.1 / 24A446，arm64e | 内核与 payload 在推进，**还没上过真机** |
+| `ios16.5` | iOS 16.5 / 20F66，arm64 | **已能进 SpringBoard 桌面**，发布页有可刷镜像 |
+
+## iOS 16.5 现在能用的
+
+镜像在 [`ios16.5-desktop-v1`](https://github.com/Orange381/UniXNU-nx769j/releases/tag/ios16.5-desktop-v1)。
+
+- 开机进 SpringBoard、触控、全屏无黑边无彩条
+- 识别为 iPhone 14 Pro（`iPhone15,2` / `D73AP`），「关于本机」可打开
+- 本地激活替身，不连 Apple 服务器
+
+还不能用：**GPU 加速**（界面软渲染）、Wi-Fi / 蓝牙、电池（只能插线）、电源键 / 音量键、相机、音频。
+
+## GPU 进度
+
+内核侧 Adreno 750 阶梯已全部打通：GCC/GPUCC 窗口、CX/GX 电源域、AHB 与 SMMU 时钟、
+GMU 的 SMMU 上下文（路由校验通过）、PLL 锁定与 200/260 MHz 时钟、GMU 冷启动 + HFI 握手、
+CP_INIT 与 CP 写内存、zap 加载/重定位/认证、发布 `NativeAdrenoMetal` 加速器。
+
+卡点：`clients opened` 恒为 0 —— Metal 插件没被用户态真正加载，合成与绘制仍走 CPU。
+下一步是插件加载与 `.clients` 白名单，性能优化在之后。
+
+## 刷机（只能走 9008）
+
+这机器的 fastboot 把 `flash` / `boot` 阉了（`unknown command`），所有写入都走高通 9008：
+
+1. 关机 → 按住两个音量键 → 插 USB，出现 `Qualcomm HS-USB QDLoader 9008 (COMx)`
+2. `QSaharaServer.exe -p \\.\COM7 -s 13:C:\flash\prog_ufs_firehose_sm8650_ddr.elf`
+3. `fh_loader.exe --port=\\.\COM7 --memoryname=ufs --noprompt --sendxml=C:\flash\write_boot_b.xml --search_path=C:\flash`
+4. `fh_loader.exe --port=\\.\COM7 --memoryname=ufs --noprompt --power=reset,1`
+
+只写 `boot_b`（462810/19672）、`vendor_boot_b`（632474/24576）、`vbmeta_b`（487438/16），
+LUN4、4096 字节扇区。**不动 userdata**，安卓数据保留；回安卓把原厂
+`boot` / `vendor_boot` / `vbmeta` 刷回同样分区即可。
+
+## 构建
+
+大部分在 Linux 上做（拉 IPSW、UDIF 解析、prelink 输入、payload、boot/vendor_boot 打包）。
+macOS 只留三件：用 `/usr/bin/aea` 解 AEA、用 `hdiutil`/`diskutil` 造 APFS 种子、Metal 用户态。
+两条流水线都在 `.github/workflows/` 里。
+
+## 目录
+
+```
+board.toml          板级配置（SoC、ADT 身份、分区）
+configs/            构建配置片段
+dts/                本板设备树
+package/            板级驱动（显示、输入、存储 personality、GPU）
+patches/            xnu 与驱动的补丁系列
+scripts/            移植期的辅助脚本
+porting.toml        结构化的移植记录（13 个 area）
+porting/records/    全过程的叙述式记录
+docs/               额外笔记（docs/porting-notes.md、docs/troubleshooting.md）
 ```
 
-Archives live in `CONFIG_XNU_EXTRA_LD_ARCHIVES`, so after changing anything
-under `package/` you must delete
-`out/nx769j/<profile>/nx769j/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped`
-or the linker silently keeps the old kernel.
+## 致谢
 
-**2. The parts macOS has to do** — AEA decryption of the OS/SystemOS volumes,
-VerifiedRoot policy signing, the Data seed, the Metal userland — run in GitHub
-Actions on `macos-26`:
-
-- `nx769j-27-build.yml` — IPSW → `decrypt_aea` → per-volume policy → Data seed
-  → kernel → payload → `boot.img` / `vendor_boot.img`. Inputs: a stock
-  `vendor_boot.img` and `SILICIUM_UEFI.fd` (both attached to the `ci-inputs`
-  release).
-- `data-seed.yml` — builds the APFS Data seed and pins its volume UUID.
-- `gpu-userlands.yml` — Turnip + Metal bridge + `NativeAdrenoMetal.bundle`.
-
-## Flashing (9008 / Firehose)
-
-`fastboot flash` is a dead end on this handset: `getvar` answers, but `flash`,
-`boot` and `set-active` all return `remote: 'unknown command'`. Everything goes
-through the Snapdragon 9008 mode:
-
-```sh
-QSaharaServer.exe -p \.\COM7 -s 13:prog_ufs_firehose_sm8650_ddr.elf
-fh_loader.exe --port=\.\COM7 --memoryname=ufs --noprompt               --sendxml=write_boot_b.xml --search_path=out
-fh_loader.exe --port=\.\COM7 --memoryname=ufs --noprompt --power=reset,1
-```
-
-| Partition | LUN | start sector | sectors | size |
-| --- | --- | --- | --- | --- |
-| `boot_b` | 4 | 462810 | 19672 | 96 MiB |
-| `vendor_boot_b` | 4 | 632474 | 24576 | 96 MiB |
-| `vbmeta_b` | 4 | 487438 | 16 | 64 KiB |
-
-`SECTOR_SIZE_IN_BYTES=4096`; the sector count is the file size divided by 4096.
-Reading a partition back needs a `<read>` element, not `<program>
---convertprogram2read`. After `--power=reset,1` the target is back in Sahara, so
-re-run `QSaharaServer` before the next `fh_loader` call.
-
-## Branches
-
-| Branch | What it is |
-| --- | --- |
-| `main` | iPadOS 27.0.1 port (this file) |
-| `ios16.5` | iOS 16.5 / 20F66 port that boots to the desktop; GPU publishes but no client attaches |
-| `port/ipados-17.7.11` | iOS 17.7.11 attempt, blocked by the prelink segment gap |
-
-## Known issues
-
-- **27 has not been booted yet.** The build pipeline is the open item; the first
-  image is being produced by `nx769j-27-build.yml`.
-- The 27 display driver predates the `fill` canvas and the clip fix, so it will
-  letterbox and show uninitialised rows at the top of the panel.
-- `nx769j_canvas=fill` and the GPU addon packing are 16.5-era; they are not in
-  this tree yet.
-- GPU: the Adreno 750 GMU cold start, HFI handshake, CP init and zap load all
-  pass on 16.5, but `clients opened` stays 0 — the Metal plugin is never
-  attached by a client process.
-- `userdata` still holds Android; a 32 GiB HFSX root like the houji port would
-  replace it, and that decision is not made here.
-
-## Documentation
-
-- [`porting/records/nx769j.md`](porting/records/nx769j.md) — the full porting
-  record: every milestone, every panic, every dead end, with the numbers.
-- [`docs/porting-notes.md`](docs/porting-notes.md) — the narrative version.
-- [`docs/troubleshooting.md`](docs/troubleshooting.md) — symptom → cause → fix.
-- [`device-inputs.md`](device-inputs.md) — hardware values read from this unit.
-
-## Licence
-
-Board code follows the UniXNU device-repository convention. Components keep
-their own licences; see the component catalog for each.
+UniXNU 与 Mu-Silicium 上游；NX769J 基线来自
+[xwsjjctz/UniXNU-NX769J](https://github.com/xwsjjctz/UniXNU-NX769J)；GPU 思路参考 houji 系列移植仓库。
+本仓库不分发任何 Apple IPSW、固件、SDK 或厂商镜像。
