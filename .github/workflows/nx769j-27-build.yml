@@ -48,6 +48,10 @@ on:
         description: 'platform seed for the device tree (8 hex digits)'
         required: false
         default: '0xE90FC445'
+      prep_only:
+        description: 'stop after the policies and the Data seed (the Linux host builds the images)'
+        required: false
+        default: 'false'
 
 permissions:
   contents: read
@@ -159,6 +163,14 @@ jobs:
             git -C "$d" status --porcelain 2>&1 | head -5 || true
             git -C "$d" remote -v 2>&1 || true
           done
+
+      - name: Fetch the sources the IPSW steps resolve
+        # `ipsw fetch` and `ipsw info` both resolve the SoC module, which lives in the feed cache
+        # that only `unixnu fetch` writes; paying for it here keeps the image work reproducible.
+        run: |
+          set -x
+          cd UniXNU
+          ./unixnu fetch -D ../device
 
       - name: Initialise the submodules the build uses
         run: |
@@ -650,6 +662,7 @@ jobs:
           grep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID' ../device/.config
 
       - name: Fetch the sources and pin the lock
+        if: ${{ inputs.prep_only != 'true' }}
         run: |
           set -euo pipefail
           set -x
@@ -662,6 +675,7 @@ jobs:
           df -h /System/Volumes/Data | tail -1 >> ../artifacts/disk-log.txt
 
       - name: Assemble the build tree and install the policies
+        if: ${{ inputs.prep_only != 'true' }}
         run: |
           set -euo pipefail
           set -x
@@ -687,6 +701,7 @@ jobs:
           df -h /System/Volumes/Data | tail -1 >> ../artifacts/disk-log.txt
 
       - name: Build the kernel
+        if: ${{ inputs.prep_only != 'true' }}
         run: |
           set -euo pipefail
           set -x
@@ -696,6 +711,7 @@ jobs:
           df -h /System/Volumes/Data | tail -1 >> "$GITHUB_WORKSPACE/artifacts/disk-log.txt"
 
       - name: Build the payload
+        if: ${{ inputs.prep_only != 'true' }}
         run: |
           set -euo pipefail
           set -x
@@ -713,6 +729,7 @@ jobs:
           df -h /System/Volumes/Data | tail -1 >> "$GITHUB_WORKSPACE/artifacts/disk-log.txt"
 
       - name: Record the kernel hash
+        if: ${{ inputs.prep_only != 'true' }}
         run: |
           set -euo pipefail
           set -x
@@ -723,6 +740,7 @@ jobs:
           cp "$KERNEL" "$GITHUB_WORKSPACE/artifacts/payload/kernel.macho"
 
       - name: Pack the vendor_boot image when a stock image is supplied
+        if: ${{ inputs.prep_only != 'true' }}
         id: vendor
         run: |
           set -euo pipefail
@@ -751,6 +769,7 @@ jobs:
           INPUT_STOCK_VENDOR_BOOT_URL: ${{ inputs.stock_vendor_boot_url }}
 
       - name: Pack the boot image when a firmware volume is supplied
+        if: ${{ inputs.prep_only != 'true' }}
         id: bootimg
         run: |
           set -euo pipefail
@@ -868,6 +887,7 @@ jobs:
           cat artifacts/build-report.txt
 
       - name: Upload the payload
+        if: ${{ inputs.prep_only != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: nx769j-27-payload
@@ -880,6 +900,7 @@ jobs:
           compression-level: 0
 
       - name: Upload the vendor_boot image
+        if: ${{ inputs.prep_only != 'true' }}
         if: steps.vendor.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
@@ -892,6 +913,7 @@ jobs:
           compression-level: 0
 
       - name: Upload the boot image
+        if: ${{ inputs.prep_only != 'true' }}
         if: steps.bootimg.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
