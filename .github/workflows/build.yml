@@ -27,18 +27,13 @@ name: Build
 # Booting the image, and confirming that Android still boots afterwards,
 # requires the device; see README.md for the device verification order.
 
+# The Linux kernel gate in this file belongs to the ios16.5 branch: the
+# ipados-27.0.1-24A446 kernel is arm64e and needs the macOS-only pieces (AEA
+# decryption of the OS volumes, VerifiedRoot policy signing, the Metal userland),
+# so it is built by nx769j-27-build.yml on a macOS runner instead. This file is
+# kept for the archive branch and no longer runs on push.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   validate:
