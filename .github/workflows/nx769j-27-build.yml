@@ -108,18 +108,19 @@ jobs:
 
       - name: Reclaim runner disk
         run: |
-          set -x
+          set -eu
           # A GitHub-hosted macOS runner has 14 GiB of disk in total. The encrypted
           # members, their decrypted images, the seed container and the kernel build
           # all share it, so drop the simulator runtimes: xcrun clang and the
           # iphoneos SDK do not use them.
           df -h /System/Volumes/Data
-          xcrun simctl delete unavailable || true
-          sudo rm -rf /Library/Developer/CoreSimulator/Caches/* || true
-          sudo rm -rf "$HOME/Library/Developer/CoreSimulator/Devices"/* || true
-          sudo rm -rf /Library/Developer/CoreSimulator/Volumes/* || true
-          sudo rm -rf "$HOME/Library/Caches/org.swift.swiftpm" || true
+          xcrun simctl delete unavailable 2>/dev/null || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Caches/* 2>/dev/null || true
+          sudo rm -rf "$HOME/Library/Developer/CoreSimulator/Devices"/* 2>/dev/null || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Volumes/* 2>/dev/null || true
+          sudo rm -rf "$HOME/Library/Caches/org.swift.swiftpm" 2>/dev/null || true
           df -h /System/Volumes/Data
+          mkdir -p artifacts
           df -h /System/Volumes/Data | tail -1 >> artifacts/disk-log.txt
 
       - name: Drop the runner GitHub credential rewriting
@@ -149,6 +150,18 @@ jobs:
           fetch-depth: 1
           submodules: false
           persist-credentials: false
+
+      - name: Show what the checkouts produced
+        if: always()
+        run: |
+          df -h /System/Volumes/Data || true
+          for d in device unixnu; do
+            echo "== $d"
+            ls -la "$d" | head -20 || true
+            git -C "$d" rev-parse HEAD 2>&1 || true
+            git -C "$d" status --porcelain 2>&1 | head -5 || true
+            git -C "$d" remote -v 2>&1 || true
+          done
 
       - name: Initialise the submodules the build uses
         run: |
@@ -402,6 +415,7 @@ jobs:
             --unixnu "$GITHUB_WORKSPACE/UniXNU" \
             --work "$RUNNER_TEMP/seed-work" 2>&1 | tee "$GITHUB_WORKSPACE/seed/build-data-seed.log"
           ls -l "$GITHUB_WORKSPACE/seed"
+          mkdir -p artifacts
           df -h /System/Volumes/Data | tail -1 >> artifacts/disk-log.txt
 
       - name: Detach the OS volume and drop the seed scratch
@@ -481,6 +495,7 @@ jobs:
               image_bytes=image_bytes, image_sha256=image_sha, raw_bytes=raw_bytes,
               raw_sha256=raw_sha, profile_pin=pin, pins_matched=raw_sha == pin), indent=2) + '\n')
           PY
+          mkdir -p artifacts
           df -h /System/Volumes/Data | tail -1 >> artifacts/disk-log.txt
 
       - name: Sign the SystemOS policy over the raw stream
@@ -602,6 +617,7 @@ jobs:
                   image.unlink()
           PY
           df -h /System/Volumes/Data
+          mkdir -p artifacts
           df -h /System/Volumes/Data | tail -1 >> artifacts/disk-log.txt
 
       - name: Pin the seed volume UUID and select the defconfig
