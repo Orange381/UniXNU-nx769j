@@ -673,11 +673,15 @@ jobs:
         run: |
           set -euo pipefail
           TREE=$(ls -d "$GITHUB_WORKSPACE"/out/*/ipados-*/nx769j/tree | head -1)
+          SRC=$(find "$GITHUB_WORKSPACE" -maxdepth 4 -type f -name BootLog.c | head -1)
+          SRC=$(dirname "$SRC")
+          echo "board source dir: $SRC"
           for f in BootLog.c BootReset.c BootProcessProbe.c BootUiTraceProbe.c BootProcessWorker.c \
                    BootWatchdogPolicy.c BootDiagExport.c WifiFirmware.c BluetoothFirmware.c \
                    SourceStorage.cpp SourceRootPolicies.cpp SourceRootBinding.cpp; do
-            [ -f "$GITHUB_WORKSPACE/UniXNU-nx769j/package/$f" ] && cp -f "$GITHUB_WORKSPACE/UniXNU-nx769j/package/$f" "$TREE/package/$f" || true
+            cp -f "$SRC/$f" "$TREE/package/$f"
           done
+          ls -l "$TREE/package" | grep -E 'BootLog|SourceStorage' || true
           ls -l "$TREE/package" | grep -E 'BootLog|SourceStorage' || true
 
       - name: Build the kernel
