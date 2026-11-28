@@ -70,7 +70,7 @@ def main():
     (OUT / 'compile-commands.json').write_text(json.dumps(commands, indent=2) + '\n')
     # clang-24 emits a local ltmp alias on the same address as some globals and
     # ld64 asserts on the collision; nudge those unused locals off the address.
-    subprocess.run(['/root/bin/macho-drop-ltmp.py', *[str(o) for o in objects]], check=True)
+    subprocess.run([str(Path(__file__).with_name('macho-drop-ltmp.py')), *[str(o) for o in objects]], check=True)
     archive = OUT / 'libNX769JDisplay.a'
     archive.unlink(missing_ok=True)
     subprocess.run(['xcrun', 'ar', 'rcs', archive, *objects], check=True)
