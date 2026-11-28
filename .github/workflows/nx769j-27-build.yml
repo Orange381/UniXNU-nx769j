@@ -58,7 +58,7 @@ permissions:
 env:
   GIT_TERMINAL_PROMPT: '0'
   DEVICE_REPOSITORY: Orange381/UniXNU-nx769j
-  DEVICE_REF: ci/ipados-27
+  DEVICE_REF: main
   UNIXNU_REPOSITORY: UniXNU/UniXNU
   UNIXNU_REF: main
   OS_PROFILE: ipados-27.0.1-24A446
