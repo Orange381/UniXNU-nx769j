@@ -52,7 +52,6 @@ include = [
   "XnuPrelink",
   "DarwinBoot",
   "ShengUfs",
-  "VirtioMmioBlock",
   "VerifiedRoot",
   "GopFramebuffer",
   # No SEP and no AppleSEPKeyStore in the kernelcache: keybagd needs this stand-in (sheng-aks=1).
@@ -89,11 +88,9 @@ archives = [
   "build-libpthread-kernel.py",
   "component:ShengUfs",
   "build-verified-root.py",
-  "component:VirtioMmioBlock",
   # The owner root and SystemOS mount call native_verified_block_* from the
   # verified build of this driver; it asks NativeUfs whether a medium is an
   # authenticated window. CONFIG_XNU_NATIVE_VIRTIO_BLOCK_ARCHIVE selects it.
-  "build-arm-driver.py VirtioMmioBlock --verified-root --verified-root-bundle",
   "component:AppleKeyStoreState",
   "component:RamBlock",
   "build-nx769j-keystore.py",
