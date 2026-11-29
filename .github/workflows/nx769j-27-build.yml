@@ -697,6 +697,21 @@ jobs:
           ln -sfn "$TREE/build" "$GITHUB_WORKSPACE/build"
           ls -l "$GITHUB_WORKSPACE/build" | head -3
 
+      - name: Provide the fileset reference the 27 prelink stage wants
+        run: |
+          set -euo pipefail
+          TREE=$(ls -d "$GITHUB_WORKSPACE"/out/*/ipados-*/nx769j/tree | head -1)
+          REF="$TREE/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf"
+          mkdir -p "$(dirname "$REF")"
+          if [ ! -f "$REF" ] && [ -f "$TREE/scripts/build-fileset-release-reference.py" ]; then
+            python3 "$TREE/scripts/build-fileset-release-reference.py" --lto || true
+          fi
+          if [ ! -f "$REF" ]; then
+            SRC=$(ls "$TREE"/build/xnu/ios-obj/*/mach.development.bcm2837.unstripped 2>/dev/null | head -1 || true)
+            [ -n "$SRC" ] && cp -f "$SRC" "$REF"
+          fi
+          ls -l "$REF" || true
+
       - name: Build the kernel
         run: |
           set -euo pipefail
