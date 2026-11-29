@@ -67,6 +67,7 @@
   "com.apple.driver.AppleARMWatchdogTimer": 4,
   "com.apple.iokit.IOHIDFamily": 4,
   "com.apple.driver.AppleARMCoreSight": 4,
-  "*": 4
+  "*": 4,
+  "com.apple.filesystems.apfs": 16
  }
 }
