@@ -712,6 +712,14 @@ jobs:
           fi
           ls -l "$REF" || true
 
+      - name: Drop the fileset reference argument
+        run: |
+          set -euo pipefail
+          P=$(find "$GITHUB_WORKSPACE/UniXNU" -maxdepth 6 -name profile.toml | grep 24A446 | head -1)
+          test -n "$P" || { echo "no 24A446 profile.toml under $GITHUB_WORKSPACE/UniXNU"; find "$GITHUB_WORKSPACE/UniXNU" -maxdepth 6 -name profile.toml | head -20; exit 1; }
+          echo "profile: $P"
+          python3 "$GITHUB_WORKSPACE/device/scripts/drop-fileset-reference.py" "$P"
+
       - name: Build the kernel
         run: |
           set -euo pipefail
