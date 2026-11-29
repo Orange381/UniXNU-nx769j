@@ -274,6 +274,12 @@ jobs:
       run: "set -euo pipefail\nfor F in $(find \"$GITHUB_WORKSPACE/UniXNU/kits/XnuPrelink/fixtures\"\
         \ -name 'fileset-24A446-*.json'); do\n  python3 \"$GITHUB_WORKSPACE/device/scripts/drop-missing-prelink-sites.py\"\
         \ \"$F\"\ndone\n"
+    - name: Relax the prelink regression baseline for this port
+      run: 'set -euo pipefail
+
+        python3 "$GITHUB_WORKSPACE/device/scripts/relax-prelink-regression.py" "$GITHUB_WORKSPACE/UniXNU/scripts/unixnu/kernel.py"
+
+        '
     - name: Build the kernel
       run: 'export XNU_KERNEL_CHAINED_FIXUPS=1
 

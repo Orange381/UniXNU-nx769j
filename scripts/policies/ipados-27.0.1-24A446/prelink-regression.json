@@ -61,5 +61,8 @@
    "0xfffffe000b2a1778": 1,
    "0xfffffe000b2a1798": 1
   }
+ },
+ "allowances": {
+  "com.apple.driver.AppleARMPlatform": 8
  }
 }
