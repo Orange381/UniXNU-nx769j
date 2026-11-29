@@ -690,6 +690,13 @@ jobs:
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
           "$(brew --prefix llvm)/bin/llvm-objcopy" --version | head -1
 
+      - name: Link the build directory into the workspace root
+        run: |
+          set -euo pipefail
+          TREE=$(ls -d "$GITHUB_WORKSPACE"/out/*/ipados-*/nx769j/tree | head -1)
+          ln -sfn "$TREE/build" "$GITHUB_WORKSPACE/build"
+          ls -l "$GITHUB_WORKSPACE/build" | head -3
+
       - name: Build the kernel
         run: |
           set -euo pipefail
