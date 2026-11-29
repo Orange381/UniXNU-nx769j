@@ -66,6 +66,7 @@
   "com.apple.driver.AppleARMPlatform": 8,
   "com.apple.driver.AppleARMWatchdogTimer": 4,
   "com.apple.iokit.IOHIDFamily": 4,
-  "com.apple.driver.AppleARMCoreSight": 4
+  "com.apple.driver.AppleARMCoreSight": 4,
+  "*": 4
  }
 }
