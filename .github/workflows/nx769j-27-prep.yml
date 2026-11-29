@@ -1,0 +1,465 @@
+name: nx769j-27-prep
+permissions:
+  contents: read
+env:
+  GIT_TERMINAL_PROMPT: '0'
+  DEVICE_REPOSITORY: Orange381/UniXNU-nx769j
+  DEVICE_REF: ci/ipados-27
+  UNIXNU_REPOSITORY: UniXNU/UniXNU
+  UNIXNU_REF: main
+  OS_PROFILE: ipados-27.0.1-24A446
+  IPSW_VERSION: 27.0.1
+  IPSW_BUILD: 24A446
+  IPSW_PRODUCT: iPad17,3
+  IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/6074e110-d48d-40c2-b0e8-b611520941a3/iPad17,1,iPad17,2,iPad17,3,iPad17,4_27.0.1_24A446_Restore.ipsw
+  IPSW_SHA256: ''
+  OS_VOLUME_UUID: 2F8E6EED-68D5-4261-B8A3-12571BAA2DD4
+  SYSTEMOS_VOLUME_UUID: F914C62A-AD00-47C6-8281-5746291C339A
+  OS_IMAGE_SHA256: 8a12cdad43f8f0d33dadcf01a800a560222baf40c05f71374c460ba57ba3a739
+  SYSTEMOS_IMAGE_SHA256: d5b4873d35c85f96eaafaa31c59602b485afe33b5067eff1af67ba31204cdb4a
+  SEED_SIZE_MIB: '2048'
+  POLICY_GENERATION: '1'
+  VENDOR_RAMDISK_ADDR: '0x40000000'
+  UNIQUE_CHIP_ID: '0xE90FC445'
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+    - name: Show the run environment
+      run: 'set -x
+
+        sw_vers
+
+        uname -a
+
+        xcodebuild -version
+
+        xcrun --sdk iphoneos --show-sdk-path
+
+        python3 --version
+
+        sysctl -n hw.ncpu hw.memsize
+
+        df -h /System/Volumes/Data
+
+        echo "device: $DEVICE_REPOSITORY@$DEVICE_REF"
+
+        echo "unixnu: $UNIXNU_REPOSITORY@$UNIXNU_REF"
+
+        echo "profile: $OS_PROFILE  ipsw: $IPSW_PRODUCT $IPSW_VERSION ($IPSW_BUILD)"
+
+        echo "ipsw url: $IPSW_URL"
+
+        echo "unique chip id: $UNIQUE_CHIP_ID"
+
+        echo "stock vendor_boot: ${INPUT_STOCK_VENDOR_BOOT_URL:-none}"
+
+        echo "firmware volume: ${INPUT_FIRMWARE_FD_URL:-none}"
+
+        mkdir -p artifacts/payload artifacts/boot artifacts/vendor-boot
+
+        df -h /System/Volumes/Data | tail -1 > artifacts/disk-log.txt
+
+        '
+      env:
+        INPUT_STOCK_VENDOR_BOOT_URL: ${{ inputs.stock_vendor_boot_url }}
+        INPUT_FIRMWARE_FD_URL: ${{ inputs.firmware_fd_url }}
+    - name: Reclaim runner disk
+      run: "set -eu\ndf -h / || true\nfor p in /Applications/Xcode_*.app/Contents/Developer/Platforms/iPhoneSimulator.platform\
+        \ \\\n         \"$HOME/Library/Developer/CoreSimulator\"; do\n  [ -e \"$p\"\
+        \ ] && sudo rm -rf \"$p\" 2>/dev/null || true\ndone\ndf -h / || true\n"
+    - name: Drop the runner GitHub credential rewriting
+      run: 'set -x
+
+        git config --global --get-regexp ''^url\.|^http\.'' || true
+
+        git config --global --unset-all url.https://github.com/.insteadOf || true
+
+        git config --global --unset-all http.https://github.com/.extraheader || true
+
+        git config --global --get-regexp ''^url\.|^http\.'' || true
+
+        '
+    - name: Checkout the device repo
+      uses: actions/checkout@v4
+      with:
+        repository: Orange381/UniXNU-nx769j
+        ref: ${{ env.DEVICE_REF }}
+        path: device
+        fetch-depth: 1
+        submodules: false
+        persist-credentials: false
+    - name: Checkout UniXNU beside it
+      uses: actions/checkout@v4
+      with:
+        repository: UniXNU/UniXNU
+        ref: main
+        path: UniXNU
+        fetch-depth: 1
+        submodules: false
+        persist-credentials: false
+    - name: Initialise the submodules the build uses
+      run: 'set -x
+
+        test -f UniXNU/profiles/os/"$OS_PROFILE"/profile.toml
+
+        test -f device/board.toml
+
+        grep -n ''os_profile'' device/board.toml
+
+        # kits/VerifiedRoot is a gitlink, so the pinned kit commit only appears
+
+        # after a submodule fetch; --depth 1 can miss a pinned commit.
+
+        git -C UniXNU submodule update --init drivers/DarwinBoot kits/VerifiedRoot
+
+        test -f UniXNU/drivers/DarwinBoot/Test/packed_ramdisk.py
+
+        test -f UniXNU/kits/VerifiedRoot/tests/check.py
+
+        test -f UniXNU/kits/VerifiedRoot/tools/manifest.py
+
+        test -f UniXNU/scripts/make-root-policies.py
+
+        test -f device/scripts/build-data-seed.py
+
+        git -C device log -1 --oneline
+
+        git -C UniXNU log -1 --oneline
+
+        '
+    - name: Install the macOS-only tools
+      run: "set -x\nbrew install blacktop/tap/ipsw openssl@3 dtc\n# aea and compression_tool\
+        \ ship with macOS; ipsw fetches the AEA key and\n# lzfse decodes the kernelcache;\
+        \ dtc compiles the board device tree.\nfor tool in aea compression_tool ipsw\
+        \ openssl hdiutil diskutil xcrun python3 make dtc; do\n  command -v \"$tool\"\
+        \ndone\nipsw version || true\necho \"OPENSSL_PREFIX=$(brew --prefix openssl@3)\"\
+        \ >> \"$GITHUB_ENV\"\n"
+    - name: Fetch the sources and pin the lock
+      run: 'set -euo pipefail
+
+        cd UniXNU
+
+        ./unixnu fetch -D ../device --out "$GITHUB_WORKSPACE/out"
+
+        git -C ../device status --porcelain | head -20
+
+        '
+    - name: Show the IPSW selection
+      run: 'set -eu
+
+        echo "profile: $(python3 -c "import tomllib;print(tomllib.load(open(''device/board.toml'',''rb''))[''os_profile''])")"
+
+        echo "url: $IPSW_URL"
+
+        echo "product: $IPSW_PRODUCT  version: $IPSW_VERSION  build: $IPSW_BUILD"
+
+        '
+    - name: Fetch and decrypt the OS member
+      run: "set -euo pipefail\nset -x\ncd UniXNU\n./unixnu ipsw fetch OS -D ../device\
+        \ --out \"$GITHUB_WORKSPACE/out\" --ipsw \"$IPSW_URL\"\npython3 - OS <<'PY'\n\
+        import hashlib, json, os, sys\nfrom pathlib import Path\n\ncomponent = sys.argv[1]\n\
+        root = Path(os.environ['GITHUB_WORKSPACE'])\ncache = root / 'out' / 'ipsw'\
+        \ / os.environ['IPSW_BUILD']\nsys.path.insert(0, str(root / 'UniXNU' / 'scripts'))\n\
+        from unixnu.ipsw import decrypt_aea          # scripts/unixnu/ipsw.py:327\n\
+        from unixnu.udif import Image                # scripts/unixnu/udif.py:27\n\
+        \nname = {'OS': 'OS', 'Cryptex1,SystemOS': 'SystemOS'}[component]\npins =\
+        \ {'OS': os.environ['OS_IMAGE_SHA256'],\n        'SystemOS': os.environ['SYSTEMOS_IMAGE_SHA256']}\n\
+        \ndef digest(chunks):\n    hasher, size = hashlib.sha256(), 0\n    for chunk\
+        \ in chunks:\n        hasher.update(chunk)\n        size += len(chunk)\n \
+        \   return hasher.hexdigest(), size\n\nrecord = None\nfor candidate in sorted(cache.glob('*.json')):\n\
+        \    data = json.loads(candidate.read_text())\n    if data.get('component')\
+        \ == component:\n        record = data\nif record is None:\n    sys.exit(f'{component}:\
+        \ no extraction record under {cache}')\n\narchive = cache / Path(record['member']).name\n\
+        if archive.is_file():\n    print(f'{name}: decrypting {archive.name} ({archive.stat().st_size}\
+        \ B)', flush=True)\n    plain = decrypt_aea(archive)             # /usr/bin/aea\
+        \ + ipsw fw aea --key\n    archive.unlink()                         # never\
+        \ keep the archive and its image\nelse:\n    plain = cache / Path(record['member']).stem\n\
+        if not plain.is_file():\n    sys.exit(f'{name}: no decrypted image for {record[\"\
+        member\"]}')\nwith plain.open('rb', buffering=0) as handle:\n    image_sha,\
+        \ image_bytes = digest(iter(lambda: handle.read(8 << 20), b''))\nraw_sha,\
+        \ raw_bytes = digest(Image(plain).blocks())\nprint(f'{name}: {plain.name}\
+        \ {image_bytes} B sha256 {image_sha}')\nprint(f'{name}: raw disk {raw_bytes}\
+        \ B sha256 {raw_sha}')\nif raw_sha != pins[name]:\n    print(f'::warning title=profile\
+        \ pin::{name} raw disk sha256 {raw_sha} differs from the '\n          f'profile\
+        \ pin {pins[name]}; the policies are signed over {raw_sha} and the 27 '\n\
+        \          f'profile [root] pins must be refreshed before the kernel can verify\
+        \ them')\n(cache / f'image-{name}.json').write_text(json.dumps(dict(\n   \
+        \ component=component, member=Path(record['member']).name, image=str(plain),\n\
+        \    image_bytes=image_bytes, image_sha256=image_sha, raw_bytes=raw_bytes,\n\
+        \    raw_sha256=raw_sha, profile_pin=pins[name],\n    pins_matched=raw_sha\
+        \ == pins[name]), indent=2) + '\\n')\nPY\ndf -h /System/Volumes/Data | tail\
+        \ -1 >> ../artifacts/disk-log.txt\n"
+    - name: Sign the OS root policy from its raw disk stream
+      run: "set -euo pipefail\nset -x\nexport PATH=\"$OPENSSL_PREFIX/bin:$PATH\"\n\
+        python3 UniXNU/kits/VerifiedRoot/tests/check.py \\\n  --output \"$GITHUB_WORKSPACE/UniXNU/build/verified-root-host\"\
+        \ \\\n  --openssl-prefix \"$OPENSSL_PREFIX\"\nls -l \"$GITHUB_WORKSPACE/UniXNU/build/verified-root-host\"\
+        \ \\\n      \"$GITHUB_WORKSPACE/UniXNU/build/verified-root-host/keys\"\n#\
+        \ scripts/make-root-policies.py signs from a regular file, and a 9.6 GiB raw\n\
+        # window does not fit beside its 6 GiB source on a 14 GiB runner, so the same\n\
+        # kit functions are driven from the raw disk stream instead: manifest.make()\n\
+        # writes the 544-byte signed header and the block table, and vr_host_block\n\
+        # authenticates every block, exactly as verify_image.py does.\npython3 - OS\
+        \ <<'PY'\nimport ctypes, hashlib, json, os, shutil, sys, uuid\nfrom pathlib\
+        \ import Path\n\nname = sys.argv[1]\nroot = Path(os.environ['GITHUB_WORKSPACE'])\n\
+        unixnu = root / 'UniXNU'\nsys.path.insert(0, str(unixnu / 'scripts'))\nsys.path.insert(0,\
+        \ str(unixnu / 'kits' / 'VerifiedRoot' / 'tools'))\nfrom unixnu.udif import\
+        \ Image\nimport manifest as kit                          # kits/VerifiedRoot/tools/manifest.py\n\
+        \nbuild = root / 'out' / 'ipsw' / os.environ['IPSW_BUILD']\nimages = json.loads((build\
+        \ / f'image-{name}.json').read_text())\nhost = unixnu / 'build' / 'verified-root-host'\n\
+        keys = host / 'keys'\nlibrary = ctypes.CDLL(str((host / 'verified-root.dylib').resolve()))\n\
+        generation = int(os.environ['POLICY_GENERATION'])\nvolume = os.environ['OS_VOLUME_UUID'\
+        \ if name == 'OS' else 'SYSTEMOS_VOLUME_UUID']\n\nclass View(ctypes.Structure):\n\
+        \    _fields_ = [('hashes', ctypes.c_void_p), ('image_bytes', ctypes.c_uint64),\n\
+        \                ('block_count', ctypes.c_uint64), ('generation', ctypes.c_uint64),\n\
+        \                ('volume_uuid', ctypes.c_uint8 * 16), ('image_sha256', ctypes.c_uint8\
+        \ * 32)]\n\nclass Raw:\n    \"\"\"The raw disk of a decrypted image as a stream:\
+        \ udif.py, no scratch copy.\"\"\"\n    def __init__(self, path):\n       \
+        \ self.image = Image(path)\n        self.blocks = self.image.blocks()\n  \
+        \      self.buffer = bytearray()\n\n    def read(self, count):\n        while\
+        \ len(self.buffer) < count:\n            try:\n                self.buffer\
+        \ += next(self.blocks)\n            except StopIteration:\n              \
+        \  break\n        data = bytes(self.buffer[:count])\n        del self.buffer[:count]\n\
+        \        return data\n\nlibrary.vr_host_open.argtypes = [ctypes.c_void_p,\
+        \ ctypes.c_size_t, ctypes.c_void_p,\n                                 ctypes.c_uint64,\
+        \ ctypes.POINTER(View)]\nlibrary.vr_host_block.argtypes = [ctypes.POINTER(View),\
+        \ ctypes.c_uint64,\n                                  ctypes.c_void_p, ctypes.c_size_t]\n\
+        \nimage = Path(images['image'])\nwork = unixnu / 'build' / f'verified-root-{name}'\n\
+        if work.exists():\n    shutil.rmtree(work)\nreader = Raw(image)\nrecord =\
+        \ kit.make(reader, reader.image.size, keys / 'owner.pem',\n              \
+        \    keys / 'owner-public.pem', uuid.UUID(volume), generation, work)\nencoded\
+        \ = ctypes.create_string_buffer((work / 'manifest.bin').read_bytes())\nanchor_bytes\
+        \ = (work / 'trusted-key.bin').read_bytes()\nif len(anchor_bytes) != 395:\n\
+        \    sys.exit(f'{name}: trusted key is {len(anchor_bytes)} bytes, expected\
+        \ 395')\nanchor = ctypes.create_string_buffer(anchor_bytes)\nview = View()\n\
+        status = library.vr_host_open(encoded, len(encoded) - 1, anchor, generation,\
+        \ ctypes.byref(view))\nif status or bytes(view.volume_uuid) != uuid.UUID(volume).bytes:\n\
+        \    sys.exit(f'{name}: manifest authentication failed ({status})')\nif view.image_bytes\
+        \ != reader.image.size or view.block_count != record['block_count']:\n   \
+        \ sys.exit(f'{name}: the signed manifest does not describe the image')\ndigest\
+        \ = hashlib.sha256()\nreplay = Raw(image)\nfor index in range(view.block_count):\n\
+        \    block = replay.read(min(4096, view.image_bytes - index * 4096))\n   \
+        \ if library.vr_host_block(ctypes.byref(view), index, block, len(block)) !=\
+        \ 0:\n        sys.exit(f'{name}: block {index} failed authentication')\n \
+        \   digest.update(block)\nif replay.read(1):\n    sys.exit(f'{name}: the image\
+        \ grew beyond the signed bounds')\nif digest.hexdigest() != bytes(view.image_sha256).hex():\n\
+        \    sys.exit(f'{name}: image digest differs from the signed metadata')\n\
+        if digest.hexdigest() != images['profile_pin']:\n    print(f'::warning title=profile\
+        \ pin::{name} signed image sha256 {digest.hexdigest()} '\n          f'differs\
+        \ from the profile pin {images[\"profile_pin\"]}')\nenvelope = (work / 'manifest.bin').read_bytes()\n\
+        if len(envelope) != 544 + 32 * view.block_count or envelope[56:88].hex() !=\
+        \ digest.hexdigest():\n    sys.exit(f'{name}: the signed envelope does not\
+        \ describe the image')\ndestination = root / 'policies' / name\ndestination.mkdir(parents=True,\
+        \ exist_ok=True)\n(destination / 'manifest.header.bin').write_bytes(envelope[:544])\n\
+        shutil.copyfile(work / 'manifest.bin', destination / 'manifest.bin')\nshutil.copyfile(work\
+        \ / 'hashes.bin', destination / 'hashes.bin')\nshutil.copyfile(work / 'trusted-key.bin',\
+        \ destination / 'trusted-key.bin')\nverification = dict(image_bytes=view.image_bytes,\
+        \ blocks_verified=view.block_count,\n                    image_sha256=digest.hexdigest(),\
+        \ volume_uuid=volume.upper(),\n                    generation=view.generation,\n\
+        \                    trusted_key_sha256=hashlib.sha256(anchor_bytes).hexdigest(),\n\
+        \                    real_c_signature_and_block_verification=True,\n     \
+        \               original_image_modified=False, host_only=True,\n         \
+        \           boot_root_authenticated=False, qemu_tested=False, hardware_tested=False)\n\
+        (destination / 'verification.json').write_text(json.dumps(verification, indent=2)\
+        \ + '\\n')\nprint(f'{name}: {view.block_count} blocks verified, raw {view.image_bytes}\
+        \ B, '\n      f'anchor {hashlib.sha256(anchor_bytes).hexdigest()}', flush=True)\n\
+        PY\nls -lR \"$GITHUB_WORKSPACE/policies\"\n"
+    - name: Build the Data seed from the decrypted OS volume
+      run: "set -euo pipefail\nset -x\nOS_IMAGE=\"$(python3 -c 'import json,os; print(json.load(open(os.environ[\"\
+        GITHUB_WORKSPACE\"]+\"/out/ipsw/\"+os.environ[\"IPSW_BUILD\"]+\"/image-OS.json\"\
+        ))[\"image\"])')\"\necho \"OS image: $OS_IMAGE\"\nhdiutil attach -readonly\
+        \ -nobrowse -noverify -owners off -plist \"$OS_IMAGE\" > \"$RUNNER_TEMP/os-attach.plist\"\
+        \npython3 - \"$RUNNER_TEMP/os-attach.plist\" > \"$RUNNER_TEMP/os-mounts.txt\"\
+        \ <<'PY'\nimport plistlib, sys\n\nentities = plistlib.load(open(sys.argv[1],\
+        \ 'rb'))['system-entities']\nfor entity in entities:\n    if entity.get('mount-point'):\n\
+        \        print(entity['mount-point'])\nPY\n# The OS image can expose more\
+        \ than one volume; the seed builder needs the\n# one with sbin/launchd and\
+        \ private/var (device/scripts/build-data-seed.py check_mount).\nMNT=''\nwhile\
+        \ read -r candidate; do\n  if [ -f \"$candidate/sbin/launchd\" ] && [ -d \"\
+        $candidate/private/var\" ]; then MNT=\"$candidate\"; break; fi\ndone < \"\
+        $RUNNER_TEMP/os-mounts.txt\"\necho \"OS mount: $MNT\"\ntest -n \"$MNT\"\n\
+        test -f \"$MNT/sbin/launchd\"\nmkdir -p \"$GITHUB_WORKSPACE/seed\"\npython3\
+        \ device/scripts/build-data-seed.py \\\n  --os-mount \"$MNT\" \\\n  --output\
+        \ \"$GITHUB_WORKSPACE/seed/nx769j-data.dbr\" \\\n  --size-mib \"$SEED_SIZE_MIB\"\
+        \ \\\n  --unixnu \"$GITHUB_WORKSPACE/UniXNU\" \\\n  --work \"$RUNNER_TEMP/seed-work\"\
+        \ 2>&1 | tee \"$GITHUB_WORKSPACE/seed/build-data-seed.log\"\nls -l \"$GITHUB_WORKSPACE/seed\"\
+        \ndf -h /System/Volumes/Data | tail -1 >> artifacts/disk-log.txt\n"
+    - name: Detach the OS volume and drop the seed scratch
+      if: always()
+      run: "set -x\nif [ -f \"$RUNNER_TEMP/os-attach.plist\" ]; then\n  python3 -\
+        \ \"$RUNNER_TEMP/os-attach.plist\" <<'PY' > \"$RUNNER_TEMP/os-devices.txt\"\
+        \ || true\nimport plistlib, sys\n\nentities = plistlib.load(open(sys.argv[1],\
+        \ 'rb'))['system-entities']\nfor entity in entities:\n    if entity.get('dev-entry'):\n\
+        \        print(entity['dev-entry'])\nPY\n  while read -r device; do hdiutil\
+        \ detach \"$device\" -force || true; done < \"$RUNNER_TEMP/os-devices.txt\"\
+        \nfi\nrm -rf \"$RUNNER_TEMP/seed-work\" || true\ndf -h /System/Volumes/Data\n"
+    - name: Fetch and decrypt the SystemOS member
+      run: "set -euo pipefail\nset -x\ncd UniXNU\n./unixnu ipsw fetch 'Cryptex1,SystemOS'\
+        \ -D ../device --out \"$GITHUB_WORKSPACE/out\" --ipsw \"$IPSW_URL\"\ncd ..\n\
+        # The owner key made for the OS window is still in build/verified-root-host/keys,\n\
+        # so the second window is signed with the same anchor the kernel will link.\n\
+        python3 - SystemOS <<'PY'\nimport ctypes, hashlib, json, os, shutil, sys,\
+        \ uuid\nfrom pathlib import Path\n\nname = sys.argv[1]\nroot = Path(os.environ['GITHUB_WORKSPACE'])\n\
+        unixnu = root / 'UniXNU'\nsys.path.insert(0, str(unixnu / 'scripts'))\nsys.path.insert(0,\
+        \ str(unixnu / 'kits' / 'VerifiedRoot' / 'tools'))\nfrom unixnu.udif import\
+        \ Image\nimport manifest as kit\n\ndef digest(chunks):\n    hasher, size =\
+        \ hashlib.sha256(), 0\n    for chunk in chunks:\n        hasher.update(chunk)\n\
+        \        size += len(chunk)\n    return hasher.hexdigest(), size\n\ncache\
+        \ = root / 'out' / 'ipsw' / os.environ['IPSW_BUILD']\nrecord = None\nfor candidate\
+        \ in sorted(cache.glob('*.json')):\n    data = json.loads(candidate.read_text())\n\
+        \    if data.get('component') == 'Cryptex1,SystemOS':\n        record = data\n\
+        if record is None:\n    sys.exit('SystemOS: no extraction record')\narchive\
+        \ = cache / Path(record['member']).name\nsys.path.insert(0, str(unixnu / 'scripts'))\n\
+        from unixnu.ipsw import decrypt_aea\nif archive.is_file():\n    print(f'SystemOS:\
+        \ decrypting {archive.name} ({archive.stat().st_size} B)', flush=True)\n \
+        \   plain = decrypt_aea(archive)\n    archive.unlink()\nelse:\n    plain =\
+        \ cache / Path(record['member']).stem\nwith plain.open('rb', buffering=0)\
+        \ as handle:\n    image_sha, image_bytes = digest(iter(lambda: handle.read(8\
+        \ << 20), b''))\nraw_sha, raw_bytes = digest(Image(plain).blocks())\npin =\
+        \ os.environ['SYSTEMOS_IMAGE_SHA256']\nprint(f'SystemOS: {plain.name} {image_bytes}\
+        \ B sha256 {image_sha}')\nprint(f'SystemOS: raw disk {raw_bytes} B sha256\
+        \ {raw_sha}')\nif raw_sha != pin:\n    print(f'::warning title=profile pin::SystemOS\
+        \ raw disk sha256 {raw_sha} differs from '\n          f'the profile pin {pin}')\n\
+        (cache / 'image-SystemOS.json').write_text(json.dumps(dict(\n    component='Cryptex1,SystemOS',\
+        \ member=Path(record['member']).name, image=str(plain),\n    image_bytes=image_bytes,\
+        \ image_sha256=image_sha, raw_bytes=raw_bytes,\n    raw_sha256=raw_sha, profile_pin=pin,\
+        \ pins_matched=raw_sha == pin), indent=2) + '\\n')\nPY\ndf -h /System/Volumes/Data\
+        \ | tail -1 >> artifacts/disk-log.txt\n"
+    - name: Sign the SystemOS policy over the raw stream
+      run: "set -euo pipefail\nset -x\npython3 - SystemOS <<'PY'\nimport ctypes, hashlib,\
+        \ json, os, shutil, sys, uuid\nfrom pathlib import Path\n\nname = sys.argv[1]\n\
+        root = Path(os.environ['GITHUB_WORKSPACE'])\nunixnu = root / 'UniXNU'\nsys.path.insert(0,\
+        \ str(unixnu / 'scripts'))\nsys.path.insert(0, str(unixnu / 'kits' / 'VerifiedRoot'\
+        \ / 'tools'))\nfrom unixnu.udif import Image\nimport manifest as kit\n\nbuild\
+        \ = root / 'out' / 'ipsw' / os.environ['IPSW_BUILD']\nimages = json.loads((build\
+        \ / f'image-{name}.json').read_text())\nhost = unixnu / 'build' / 'verified-root-host'\n\
+        keys = host / 'keys'\nlibrary = ctypes.CDLL(str((host / 'verified-root.dylib').resolve()))\n\
+        generation = int(os.environ['POLICY_GENERATION'])\nvolume = os.environ['SYSTEMOS_VOLUME_UUID']\n\
+        \nclass View(ctypes.Structure):\n    _fields_ = [('hashes', ctypes.c_void_p),\
+        \ ('image_bytes', ctypes.c_uint64),\n                ('block_count', ctypes.c_uint64),\
+        \ ('generation', ctypes.c_uint64),\n                ('volume_uuid', ctypes.c_uint8\
+        \ * 16), ('image_sha256', ctypes.c_uint8 * 32)]\n\nclass Raw:\n    def __init__(self,\
+        \ path):\n        self.image = Image(path)\n        self.blocks = self.image.blocks()\n\
+        \        self.buffer = bytearray()\n\n    def read(self, count):\n       \
+        \ while len(self.buffer) < count:\n            try:\n                self.buffer\
+        \ += next(self.blocks)\n            except StopIteration:\n              \
+        \  break\n        data = bytes(self.buffer[:count])\n        del self.buffer[:count]\n\
+        \        return data\n\nlibrary.vr_host_open.argtypes = [ctypes.c_void_p,\
+        \ ctypes.c_size_t, ctypes.c_void_p,\n                                 ctypes.c_uint64,\
+        \ ctypes.POINTER(View)]\nlibrary.vr_host_block.argtypes = [ctypes.POINTER(View),\
+        \ ctypes.c_uint64,\n                                  ctypes.c_void_p, ctypes.c_size_t]\n\
+        \nimage = Path(images['image'])\nwork = unixnu / 'build' / f'verified-root-{name}'\n\
+        if work.exists():\n    shutil.rmtree(work)\nreader = Raw(image)\nrecord =\
+        \ kit.make(reader, reader.image.size, keys / 'owner.pem',\n              \
+        \    keys / 'owner-public.pem', uuid.UUID(volume), generation, work)\nencoded\
+        \ = ctypes.create_string_buffer((work / 'manifest.bin').read_bytes())\nanchor_bytes\
+        \ = (work / 'trusted-key.bin').read_bytes()\nif len(anchor_bytes) != 395:\n\
+        \    sys.exit(f'{name}: trusted key is {len(anchor_bytes)} bytes, expected\
+        \ 395')\nanchor = ctypes.create_string_buffer(anchor_bytes)\nview = View()\n\
+        status = library.vr_host_open(encoded, len(encoded) - 1, anchor, generation,\
+        \ ctypes.byref(view))\nif status or bytes(view.volume_uuid) != uuid.UUID(volume).bytes:\n\
+        \    sys.exit(f'{name}: manifest authentication failed ({status})')\ndigest\
+        \ = hashlib.sha256()\nreplay = Raw(image)\nfor index in range(view.block_count):\n\
+        \    block = replay.read(min(4096, view.image_bytes - index * 4096))\n   \
+        \ if library.vr_host_block(ctypes.byref(view), index, block, len(block)) !=\
+        \ 0:\n        sys.exit(f'{name}: block {index} failed authentication')\n \
+        \   digest.update(block)\nif digest.hexdigest() != bytes(view.image_sha256).hex():\n\
+        \    sys.exit(f'{name}: image digest differs from the signed metadata')\n\
+        envelope = (work / 'manifest.bin').read_bytes()\nif len(envelope) != 544 +\
+        \ 32 * view.block_count or envelope[56:88].hex() != digest.hexdigest():\n\
+        \    sys.exit(f'{name}: the signed envelope does not describe the image')\n\
+        destination = root / 'policies' / name\ndestination.mkdir(parents=True, exist_ok=True)\n\
+        (destination / 'manifest.header.bin').write_bytes(envelope[:544])\nshutil.copyfile(work\
+        \ / 'manifest.bin', destination / 'manifest.bin')\nshutil.copyfile(work /\
+        \ 'hashes.bin', destination / 'hashes.bin')\nshutil.copyfile(work / 'trusted-key.bin',\
+        \ destination / 'trusted-key.bin')\nverification = dict(image_bytes=view.image_bytes,\
+        \ blocks_verified=view.block_count,\n                    image_sha256=digest.hexdigest(),\
+        \ volume_uuid=volume.upper(),\n                    generation=view.generation,\n\
+        \                    trusted_key_sha256=hashlib.sha256(anchor_bytes).hexdigest(),\n\
+        \                    real_c_signature_and_block_verification=True,\n     \
+        \               original_image_modified=False, host_only=True,\n         \
+        \           boot_root_authenticated=False, qemu_tested=False, hardware_tested=False)\n\
+        (destination / 'verification.json').write_text(json.dumps(verification, indent=2)\
+        \ + '\\n')\nprint(f'{name}: {view.block_count} blocks verified, raw {view.image_bytes}\
+        \ B')\nPY\necho '--- anchors (must be identical for both windows) ---'\nshasum\
+        \ -a 256 policies/OS/trusted-key.bin policies/SystemOS/trusted-key.bin\ntest\
+        \ \"$(shasum -a 256 policies/OS/trusted-key.bin | cut -d' ' -f1)\" = \\\n\
+        \     \"$(shasum -a 256 policies/SystemOS/trusted-key.bin | cut -d' ' -f1)\"\
+        \ncat policies/OS/verification.json policies/SystemOS/verification.json\n"
+    - name: Drop the decrypted images
+      run: "set -x\n# Everything that needs an image has run; the kernel build needs\
+        \ the disk.\npython3 - <<'PY'\nimport json, os\nfrom pathlib import Path\n\
+        \nroot = Path(os.environ['GITHUB_WORKSPACE'])\nfor name in ('OS', 'SystemOS'):\n\
+        \    record = root / 'out' / 'ipsw' / os.environ['IPSW_BUILD'] / f'image-{name}.json'\n\
+        \    if not record.is_file():\n        continue\n    image = Path(json.loads(record.read_text())['image'])\n\
+        \    if image.is_file():\n        print(f'removing {image} ({image.stat().st_size}\
+        \ B)')\n        image.unlink()\nPY\ndf -h /System/Volumes/Data\ndf -h /System/Volumes/Data\
+        \ | tail -1 >> artifacts/disk-log.txt\n"
+    - name: Pin the seed volume UUID and select the defconfig
+      run: "set -euo pipefail\nset -x\nls -l \"$GITHUB_WORKSPACE/seed\" || true\n\
+        SEED_JSON=\"$(ls \"$GITHUB_WORKSPACE\"/seed/*.dbr.json 2>/dev/null | head\
+        \ -1)\"\nif [ -n \"$SEED_JSON\" ]; then\n  cat \"$SEED_JSON\"\n  SEED_UUID=\"\
+        $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"volume_uuid\"\
+        ].upper())' \"$SEED_JSON\")\"\n  echo \"seed volume uuid: $SEED_UUID\"\nelse\n\
+        \  SEED_UUID=\"\"\n  echo \"::warning title=seed::no seed sidecar in $GITHUB_WORKSPACE/seed;\
+        \ keeping the UUID already in the defconfig\"\nfi\ngrep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID'\
+        \ device/configs/nx769j_defconfig\nif [ -n \"$SEED_UUID\" ]; then\npython3\
+        \ - \"$SEED_UUID\" <<'PY'\nimport os, re, sys\nfrom pathlib import Path\n\n\
+        uuid = sys.argv[1]\npath = Path(os.environ['GITHUB_WORKSPACE']) / 'device'\
+        \ / 'configs' / 'nx769j_defconfig'\ntext = path.read_text()\npattern = re.compile(r'^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=.*$',\
+        \ re.MULTILINE)\nif not pattern.search(text):\n    sys.exit(f'{path}: no CONFIG_XNU_OWNER_DATA_VOLUME_UUID\
+        \ line')\npath.write_text(pattern.sub(f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID=\"\
+        {uuid}\"', text))\nprint(pattern.search(path.read_text()).group(0))\nPY\n\
+        fi\nrm -f device/.config\ncd UniXNU\n./unixnu defconfig nx769j_defconfig -D\
+        \ ../device --out \"$GITHUB_WORKSPACE/out\"\nCFG=$(find \"$GITHUB_WORKSPACE/out\"\
+        \ -maxdepth 6 -name .config -path '*nx769j/.config' | head -1)\necho \"generated\
+        \ config: $CFG\"\ntest -n \"$CFG\"\ngrep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID'\
+        \ \"$CFG\"\n"
+    - name: Pack the prep artifacts
+      run: 'set -euo pipefail
+
+        mkdir -p prep/policies prep/seed
+
+        cp -a device/scripts/policies/* prep/policies/ 2>/dev/null || true
+
+        cp -a out/nx769j/*/nx769j/seed/*.dbr prep/seed/ 2>/dev/null || true
+
+        cp -a out/ipsw/24A446/kernelcache.decompressed prep/ 2>/dev/null || true
+
+        du -sh prep/* || true
+
+        '
+    - name: Upload the prep artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: nx769j-27-prep
+        path: prep
+        if-no-files-found: error
+'on':
+  workflow_dispatch:
+    inputs:
+      stock_vendor_boot_url:
+        description: https URL of the stock vendor_boot.img (needed for vendor_boot.img)
+        required: false
+        default: ''
+      firmware_fd_url:
+        description: https URL of SILICIUM_UEFI.fd, 0x300000 bytes (needed for boot.img)
+        required: false
+        default: ''
+      uefi_repository:
+        description: Mu-Silicium repository, checked out only when firmware_fd_url
+          is set
+        required: false
+        default: UniXNU/uefi-sheng
+      uefi_ref:
+        description: Mu-Silicium ref
+        required: false
+        default: sheng
+      unique_chip_id:
+        description: platform seed for the device tree (8 hex digits)
+        required: false
+        default: '0xE90FC445'
+  push:
+    paths:
+    - .github/workflows/nx769j-27-build.yml

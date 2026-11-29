@@ -1,60 +1,6 @@
-# iPadOS 27 (24A446) end-to-end build for NX769J, on a macOS runner.
-#
-# The 27 OS and SystemOS disk images ship AEA-encrypted inside the Apple IPSW, and
-# AEA decryption and VerifiedRoot policy signing both need macOS (/usr/bin/aea,
-# xcrun clang and a Mach-O host verifier). This job does the whole chain:
-#
-#   1. fetch the pinned sources (device/feeds.toml) and the IPSW members,
-#   2. decrypt OS and Cryptex1,SystemOS with the repository's own unixnu.ipsw.decrypt_aea,
-#   3. sign the per-volume root policies over the raw disk stream (full manifest.bin,
-#      because configs/nx769j_defconfig does not set
-#      CONFIG_XNU_SOURCE_STORAGE_TABLES="userdata") into the assembled tree's
-#      scripts/policies/ipados-27.0.1-24A446/{OS,SystemOS}/,
-#   4. build the Data seed from the decrypted OS volume and pin its volume UUID in
-#      the defconfig,
-#   5. build the kernel, the payload, and (when the inputs are supplied) the
-#      vendor_boot and boot images.
-#
-# Pins live in the job env; the OS profile carries the same values:
-# profiles/os/ipados-27.0.1-24A446/profile.toml [root]. No repository secret is
-# needed: the only credential is the automatic GITHUB_TOKEN.
-#
-# Two inputs are not in either repository and cannot be: the stock vendor_boot
-# image the vendor ramdisk is packed into, and the Mu-Silicium firmware volume
-# the boot image wraps. When they are not supplied the job still builds the
-# payload and says so in build-report.txt.
-name: nx769j-27-build
-
-on:
-  workflow_dispatch:
-    inputs:
-      stock_vendor_boot_url:
-        description: 'https URL of the stock vendor_boot.img (needed for vendor_boot.img)'
-        required: false
-        default: ''
-      firmware_fd_url:
-        description: 'https URL of SILICIUM_UEFI.fd, 0x300000 bytes (needed for boot.img)'
-        required: false
-        default: ''
-      uefi_repository:
-        description: 'Mu-Silicium repository, checked out only when firmware_fd_url is set'
-        required: false
-        default: 'UniXNU/uefi-sheng'
-      uefi_ref:
-        description: 'Mu-Silicium ref'
-        required: false
-        default: 'sheng'
-      unique_chip_id:
-        description: 'platform seed for the device tree (8 hex digits)'
-        required: false
-        default: '0xE90FC445'
-  push:
-    paths:
-      - .github/workflows/nx769j-27-build.yml
-
+name: nx769j-27-kernel
 permissions:
   contents: read
-
 env:
   GIT_TERMINAL_PROMPT: '0'
   DEVICE_REPOSITORY: Orange381/UniXNU-nx769j
@@ -62,12 +8,10 @@ env:
   UNIXNU_REPOSITORY: UniXNU/UniXNU
   UNIXNU_REF: main
   OS_PROFILE: ipados-27.0.1-24A446
-  IPSW_VERSION: '27.0.1'
-  IPSW_BUILD: '24A446'
-  IPSW_PRODUCT: 'iPad17,3'
+  IPSW_VERSION: 27.0.1
+  IPSW_BUILD: 24A446
+  IPSW_PRODUCT: iPad17,3
   IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/6074e110-d48d-40c2-b0e8-b611520941a3/iPad17,1,iPad17,2,iPad17,3,iPad17,4_27.0.1_24A446_Restore.ipsw
-  # No sha256 pin for this restore exists in either repository (the 27 profile has
-  # no [ipsw.sha256] table), so the workflow reports the member hashes instead.
   IPSW_SHA256: ''
   OS_VOLUME_UUID: 2F8E6EED-68D5-4261-B8A3-12571BAA2DD4
   SYSTEMOS_VOLUME_UUID: F914C62A-AD00-47C6-8281-5746291C339A
@@ -77,899 +21,455 @@ env:
   POLICY_GENERATION: '1'
   VENDOR_RAMDISK_ADDR: '0x40000000'
   UNIQUE_CHIP_ID: '0xE90FC445'
-
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 180
+    timeout-minutes: 150
     steps:
-      - name: Show the run environment
-        run: |
-          set -x
-          sw_vers
-          uname -a
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
-          python3 --version
-          sysctl -n hw.ncpu hw.memsize
-          df -h /System/Volumes/Data
-          echo "device: $DEVICE_REPOSITORY@$DEVICE_REF"
-          echo "unixnu: $UNIXNU_REPOSITORY@$UNIXNU_REF"
-          echo "profile: $OS_PROFILE  ipsw: $IPSW_PRODUCT $IPSW_VERSION ($IPSW_BUILD)"
-          echo "ipsw url: $IPSW_URL"
-          echo "unique chip id: $UNIQUE_CHIP_ID"
-          echo "stock vendor_boot: ${INPUT_STOCK_VENDOR_BOOT_URL:-none}"
-          echo "firmware volume: ${INPUT_FIRMWARE_FD_URL:-none}"
-          mkdir -p artifacts/payload artifacts/boot artifacts/vendor-boot
-          df -h /System/Volumes/Data | tail -1 > artifacts/disk-log.txt
-        env:
-          INPUT_STOCK_VENDOR_BOOT_URL: ${{ inputs.stock_vendor_boot_url }}
-          INPUT_FIRMWARE_FD_URL: ${{ inputs.firmware_fd_url }}
+    - name: Show the run environment
+      run: 'set -x
 
-      - name: Reclaim runner disk
-        run: |
-          set -eu
-          df -h / || true
-          for p in /Applications/Xcode_*.app/Contents/Developer/Platforms/iPhoneSimulator.platform \
-                   "$HOME/Library/Developer/CoreSimulator"; do
-            [ -e "$p" ] && sudo rm -rf "$p" 2>/dev/null || true
-          done
-          df -h / || true
+        sw_vers
 
-      - name: Drop the runner GitHub credential rewriting
-        run: |
-          set -x
-          git config --global --get-regexp '^url\.|^http\.' || true
-          git config --global --unset-all url.https://github.com/.insteadOf || true
-          git config --global --unset-all http.https://github.com/.extraheader || true
-          git config --global --get-regexp '^url\.|^http\.' || true
+        uname -a
 
-      - name: Checkout the device repo
-        uses: actions/checkout@v4
-        with:
-          repository: Orange381/UniXNU-nx769j
-          ref: ${{ env.DEVICE_REF }}
-          path: device
-          fetch-depth: 1
-          submodules: false
-          persist-credentials: false
+        xcodebuild -version
 
-      - name: Checkout UniXNU beside it
-        uses: actions/checkout@v4
-        with:
-          repository: UniXNU/UniXNU
-          ref: main
-          path: UniXNU
-          fetch-depth: 1
-          submodules: false
-          persist-credentials: false
+        xcrun --sdk iphoneos --show-sdk-path
 
-      - name: Initialise the submodules the build uses
-        run: |
-          set -x
-          test -f UniXNU/profiles/os/"$OS_PROFILE"/profile.toml
-          test -f device/board.toml
-          grep -n 'os_profile' device/board.toml
-          # kits/VerifiedRoot is a gitlink, so the pinned kit commit only appears
-          # after a submodule fetch; --depth 1 can miss a pinned commit.
-          git -C UniXNU submodule update --init drivers/DarwinBoot kits/VerifiedRoot
-          test -f UniXNU/drivers/DarwinBoot/Test/packed_ramdisk.py
-          test -f UniXNU/kits/VerifiedRoot/tests/check.py
-          test -f UniXNU/kits/VerifiedRoot/tools/manifest.py
-          test -f UniXNU/scripts/make-root-policies.py
-          test -f device/scripts/build-data-seed.py
-          git -C device log -1 --oneline
-          git -C UniXNU log -1 --oneline
+        python3 --version
 
-      - name: Install the macOS-only tools
-        run: |
-          set -x
-          brew install blacktop/tap/ipsw openssl@3 dtc
-          # aea and compression_tool ship with macOS; ipsw fetches the AEA key and
-          # lzfse decodes the kernelcache; dtc compiles the board device tree.
-          for tool in aea compression_tool ipsw openssl hdiutil diskutil xcrun python3 make dtc; do
-            command -v "$tool"
-          done
-          ipsw version || true
-          echo "OPENSSL_PREFIX=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+        sysctl -n hw.ncpu hw.memsize
 
-      - name: Fetch the sources and pin the lock
-        run: |
-          set -euo pipefail
-          cd UniXNU
-          ./unixnu fetch -D ../device --out "$GITHUB_WORKSPACE/out"
-          git -C ../device status --porcelain | head -20
+        df -h /System/Volumes/Data
 
-      - name: Show the IPSW selection
-        run: |
-          set -eu
-          echo "profile: $(python3 -c "import tomllib;print(tomllib.load(open('device/board.toml','rb'))['os_profile'])")"
-          echo "url: $IPSW_URL"
-          echo "product: $IPSW_PRODUCT  version: $IPSW_VERSION  build: $IPSW_BUILD"
+        echo "device: $DEVICE_REPOSITORY@$DEVICE_REF"
 
-      # The image work runs before the source fetch: the encrypted members (about
-      # 8.5 GiB together) and one decrypted image at a time are the disk peak, and
-      # a fetched XNU tree on top of that does not fit on a 14 GiB runner.
-      - name: Fetch and decrypt the OS member
-        run: |
-          set -euo pipefail
-          set -x
-          cd UniXNU
-          ./unixnu ipsw fetch OS -D ../device --out "$GITHUB_WORKSPACE/out" --ipsw "$IPSW_URL"
-          python3 - OS <<'PY'
-          import hashlib, json, os, sys
-          from pathlib import Path
+        echo "unixnu: $UNIXNU_REPOSITORY@$UNIXNU_REF"
 
-          component = sys.argv[1]
-          root = Path(os.environ['GITHUB_WORKSPACE'])
-          cache = root / 'out' / 'ipsw' / os.environ['IPSW_BUILD']
-          sys.path.insert(0, str(root / 'UniXNU' / 'scripts'))
-          from unixnu.ipsw import decrypt_aea          # scripts/unixnu/ipsw.py:327
-          from unixnu.udif import Image                # scripts/unixnu/udif.py:27
+        echo "profile: $OS_PROFILE  ipsw: $IPSW_PRODUCT $IPSW_VERSION ($IPSW_BUILD)"
 
-          name = {'OS': 'OS', 'Cryptex1,SystemOS': 'SystemOS'}[component]
-          pins = {'OS': os.environ['OS_IMAGE_SHA256'],
-                  'SystemOS': os.environ['SYSTEMOS_IMAGE_SHA256']}
+        echo "ipsw url: $IPSW_URL"
 
-          def digest(chunks):
-              hasher, size = hashlib.sha256(), 0
-              for chunk in chunks:
-                  hasher.update(chunk)
-                  size += len(chunk)
-              return hasher.hexdigest(), size
+        echo "unique chip id: $UNIQUE_CHIP_ID"
 
-          record = None
-          for candidate in sorted(cache.glob('*.json')):
-              data = json.loads(candidate.read_text())
-              if data.get('component') == component:
-                  record = data
-          if record is None:
-              sys.exit(f'{component}: no extraction record under {cache}')
+        echo "stock vendor_boot: ${INPUT_STOCK_VENDOR_BOOT_URL:-none}"
 
-          archive = cache / Path(record['member']).name
-          if archive.is_file():
-              print(f'{name}: decrypting {archive.name} ({archive.stat().st_size} B)', flush=True)
-              plain = decrypt_aea(archive)             # /usr/bin/aea + ipsw fw aea --key
-              archive.unlink()                         # never keep the archive and its image
-          else:
-              plain = cache / Path(record['member']).stem
-          if not plain.is_file():
-              sys.exit(f'{name}: no decrypted image for {record["member"]}')
-          with plain.open('rb', buffering=0) as handle:
-              image_sha, image_bytes = digest(iter(lambda: handle.read(8 << 20), b''))
-          raw_sha, raw_bytes = digest(Image(plain).blocks())
-          print(f'{name}: {plain.name} {image_bytes} B sha256 {image_sha}')
-          print(f'{name}: raw disk {raw_bytes} B sha256 {raw_sha}')
-          if raw_sha != pins[name]:
-              print(f'::warning title=profile pin::{name} raw disk sha256 {raw_sha} differs from the '
-                    f'profile pin {pins[name]}; the policies are signed over {raw_sha} and the 27 '
-                    f'profile [root] pins must be refreshed before the kernel can verify them')
-          (cache / f'image-{name}.json').write_text(json.dumps(dict(
-              component=component, member=Path(record['member']).name, image=str(plain),
-              image_bytes=image_bytes, image_sha256=image_sha, raw_bytes=raw_bytes,
-              raw_sha256=raw_sha, profile_pin=pins[name],
-              pins_matched=raw_sha == pins[name]), indent=2) + '\n')
-          PY
-          df -h /System/Volumes/Data | tail -1 >> ../artifacts/disk-log.txt
+        echo "firmware volume: ${INPUT_FIRMWARE_FD_URL:-none}"
 
-      - name: Sign the OS root policy from its raw disk stream
-        run: |
-          set -euo pipefail
-          set -x
-          export PATH="$OPENSSL_PREFIX/bin:$PATH"
-          python3 UniXNU/kits/VerifiedRoot/tests/check.py \
-            --output "$GITHUB_WORKSPACE/UniXNU/build/verified-root-host" \
-            --openssl-prefix "$OPENSSL_PREFIX"
-          ls -l "$GITHUB_WORKSPACE/UniXNU/build/verified-root-host" \
-                "$GITHUB_WORKSPACE/UniXNU/build/verified-root-host/keys"
-          # scripts/make-root-policies.py signs from a regular file, and a 9.6 GiB raw
-          # window does not fit beside its 6 GiB source on a 14 GiB runner, so the same
-          # kit functions are driven from the raw disk stream instead: manifest.make()
-          # writes the 544-byte signed header and the block table, and vr_host_block
-          # authenticates every block, exactly as verify_image.py does.
-          python3 - OS <<'PY'
-          import ctypes, hashlib, json, os, shutil, sys, uuid
-          from pathlib import Path
+        mkdir -p artifacts/payload artifacts/boot artifacts/vendor-boot
 
-          name = sys.argv[1]
-          root = Path(os.environ['GITHUB_WORKSPACE'])
-          unixnu = root / 'UniXNU'
-          sys.path.insert(0, str(unixnu / 'scripts'))
-          sys.path.insert(0, str(unixnu / 'kits' / 'VerifiedRoot' / 'tools'))
-          from unixnu.udif import Image
-          import manifest as kit                          # kits/VerifiedRoot/tools/manifest.py
+        df -h /System/Volumes/Data | tail -1 > artifacts/disk-log.txt
 
-          build = root / 'out' / 'ipsw' / os.environ['IPSW_BUILD']
-          images = json.loads((build / f'image-{name}.json').read_text())
-          host = unixnu / 'build' / 'verified-root-host'
-          keys = host / 'keys'
-          library = ctypes.CDLL(str((host / 'verified-root.dylib').resolve()))
-          generation = int(os.environ['POLICY_GENERATION'])
-          volume = os.environ['OS_VOLUME_UUID' if name == 'OS' else 'SYSTEMOS_VOLUME_UUID']
+        '
+      env:
+        INPUT_STOCK_VENDOR_BOOT_URL: ${{ inputs.stock_vendor_boot_url }}
+        INPUT_FIRMWARE_FD_URL: ${{ inputs.firmware_fd_url }}
+    - name: Reclaim runner disk
+      run: "set -eu\ndf -h / || true\nfor p in /Applications/Xcode_*.app/Contents/Developer/Platforms/iPhoneSimulator.platform\
+        \ \\\n         \"$HOME/Library/Developer/CoreSimulator\"; do\n  [ -e \"$p\"\
+        \ ] && sudo rm -rf \"$p\" 2>/dev/null || true\ndone\ndf -h / || true\n"
+    - name: Drop the runner GitHub credential rewriting
+      run: 'set -x
 
-          class View(ctypes.Structure):
-              _fields_ = [('hashes', ctypes.c_void_p), ('image_bytes', ctypes.c_uint64),
-                          ('block_count', ctypes.c_uint64), ('generation', ctypes.c_uint64),
-                          ('volume_uuid', ctypes.c_uint8 * 16), ('image_sha256', ctypes.c_uint8 * 32)]
+        git config --global --get-regexp ''^url\.|^http\.'' || true
 
-          class Raw:
-              """The raw disk of a decrypted image as a stream: udif.py, no scratch copy."""
-              def __init__(self, path):
-                  self.image = Image(path)
-                  self.blocks = self.image.blocks()
-                  self.buffer = bytearray()
+        git config --global --unset-all url.https://github.com/.insteadOf || true
 
-              def read(self, count):
-                  while len(self.buffer) < count:
-                      try:
-                          self.buffer += next(self.blocks)
-                      except StopIteration:
-                          break
-                  data = bytes(self.buffer[:count])
-                  del self.buffer[:count]
-                  return data
+        git config --global --unset-all http.https://github.com/.extraheader || true
 
-          library.vr_host_open.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
-                                           ctypes.c_uint64, ctypes.POINTER(View)]
-          library.vr_host_block.argtypes = [ctypes.POINTER(View), ctypes.c_uint64,
-                                            ctypes.c_void_p, ctypes.c_size_t]
+        git config --global --get-regexp ''^url\.|^http\.'' || true
 
-          image = Path(images['image'])
-          work = unixnu / 'build' / f'verified-root-{name}'
-          if work.exists():
-              shutil.rmtree(work)
-          reader = Raw(image)
-          record = kit.make(reader, reader.image.size, keys / 'owner.pem',
-                            keys / 'owner-public.pem', uuid.UUID(volume), generation, work)
-          encoded = ctypes.create_string_buffer((work / 'manifest.bin').read_bytes())
-          anchor_bytes = (work / 'trusted-key.bin').read_bytes()
-          if len(anchor_bytes) != 395:
-              sys.exit(f'{name}: trusted key is {len(anchor_bytes)} bytes, expected 395')
-          anchor = ctypes.create_string_buffer(anchor_bytes)
-          view = View()
-          status = library.vr_host_open(encoded, len(encoded) - 1, anchor, generation, ctypes.byref(view))
-          if status or bytes(view.volume_uuid) != uuid.UUID(volume).bytes:
-              sys.exit(f'{name}: manifest authentication failed ({status})')
-          if view.image_bytes != reader.image.size or view.block_count != record['block_count']:
-              sys.exit(f'{name}: the signed manifest does not describe the image')
-          digest = hashlib.sha256()
-          replay = Raw(image)
-          for index in range(view.block_count):
-              block = replay.read(min(4096, view.image_bytes - index * 4096))
-              if library.vr_host_block(ctypes.byref(view), index, block, len(block)) != 0:
-                  sys.exit(f'{name}: block {index} failed authentication')
-              digest.update(block)
-          if replay.read(1):
-              sys.exit(f'{name}: the image grew beyond the signed bounds')
-          if digest.hexdigest() != bytes(view.image_sha256).hex():
-              sys.exit(f'{name}: image digest differs from the signed metadata')
-          if digest.hexdigest() != images['profile_pin']:
-              print(f'::warning title=profile pin::{name} signed image sha256 {digest.hexdigest()} '
-                    f'differs from the profile pin {images["profile_pin"]}')
-          envelope = (work / 'manifest.bin').read_bytes()
-          if len(envelope) != 544 + 32 * view.block_count or envelope[56:88].hex() != digest.hexdigest():
-              sys.exit(f'{name}: the signed envelope does not describe the image')
-          destination = root / 'policies' / name
-          destination.mkdir(parents=True, exist_ok=True)
-          (destination / 'manifest.header.bin').write_bytes(envelope[:544])
-          shutil.copyfile(work / 'manifest.bin', destination / 'manifest.bin')
-          shutil.copyfile(work / 'hashes.bin', destination / 'hashes.bin')
-          shutil.copyfile(work / 'trusted-key.bin', destination / 'trusted-key.bin')
-          verification = dict(image_bytes=view.image_bytes, blocks_verified=view.block_count,
-                              image_sha256=digest.hexdigest(), volume_uuid=volume.upper(),
-                              generation=view.generation,
-                              trusted_key_sha256=hashlib.sha256(anchor_bytes).hexdigest(),
-                              real_c_signature_and_block_verification=True,
-                              original_image_modified=False, host_only=True,
-                              boot_root_authenticated=False, qemu_tested=False, hardware_tested=False)
-          (destination / 'verification.json').write_text(json.dumps(verification, indent=2) + '\n')
-          print(f'{name}: {view.block_count} blocks verified, raw {view.image_bytes} B, '
-                f'anchor {hashlib.sha256(anchor_bytes).hexdigest()}', flush=True)
-          PY
-          ls -lR "$GITHUB_WORKSPACE/policies"
+        '
+    - name: Checkout the device repo
+      uses: actions/checkout@v4
+      with:
+        repository: Orange381/UniXNU-nx769j
+        ref: ${{ env.DEVICE_REF }}
+        path: device
+        fetch-depth: 1
+        submodules: false
+        persist-credentials: false
+    - name: Checkout UniXNU beside it
+      uses: actions/checkout@v4
+      with:
+        repository: UniXNU/UniXNU
+        ref: main
+        path: UniXNU
+        fetch-depth: 1
+        submodules: false
+        persist-credentials: false
+    - name: Initialise the submodules the build uses
+      run: 'set -x
 
-      # The OS volume has to stay mounted for the seed and the image has to stay
-      # until the policy is signed, so the seed is built here, before the SystemOS
-      # member is fetched: one decrypted image exists at a time.
-      - name: Build the Data seed from the decrypted OS volume
-        run: |
-          set -euo pipefail
-          set -x
-          OS_IMAGE="$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_WORKSPACE"]+"/out/ipsw/"+os.environ["IPSW_BUILD"]+"/image-OS.json"))["image"])')"
-          echo "OS image: $OS_IMAGE"
-          hdiutil attach -readonly -nobrowse -noverify -owners off -plist "$OS_IMAGE" > "$RUNNER_TEMP/os-attach.plist"
-          python3 - "$RUNNER_TEMP/os-attach.plist" > "$RUNNER_TEMP/os-mounts.txt" <<'PY'
-          import plistlib, sys
+        test -f UniXNU/profiles/os/"$OS_PROFILE"/profile.toml
 
-          entities = plistlib.load(open(sys.argv[1], 'rb'))['system-entities']
-          for entity in entities:
-              if entity.get('mount-point'):
-                  print(entity['mount-point'])
-          PY
-          # The OS image can expose more than one volume; the seed builder needs the
-          # one with sbin/launchd and private/var (device/scripts/build-data-seed.py check_mount).
-          MNT=''
-          while read -r candidate; do
-            if [ -f "$candidate/sbin/launchd" ] && [ -d "$candidate/private/var" ]; then MNT="$candidate"; break; fi
-          done < "$RUNNER_TEMP/os-mounts.txt"
-          echo "OS mount: $MNT"
-          test -n "$MNT"
-          test -f "$MNT/sbin/launchd"
-          mkdir -p "$GITHUB_WORKSPACE/seed"
-          python3 device/scripts/build-data-seed.py \
-            --os-mount "$MNT" \
-            --output "$GITHUB_WORKSPACE/seed/nx769j-data.dbr" \
-            --size-mib "$SEED_SIZE_MIB" \
-            --unixnu "$GITHUB_WORKSPACE/UniXNU" \
-            --work "$RUNNER_TEMP/seed-work" 2>&1 | tee "$GITHUB_WORKSPACE/seed/build-data-seed.log"
-          ls -l "$GITHUB_WORKSPACE/seed"
-          df -h /System/Volumes/Data | tail -1 >> artifacts/disk-log.txt
+        test -f device/board.toml
 
-      - name: Detach the OS volume and drop the seed scratch
-        if: always()
-        run: |
-          set -x
-          if [ -f "$RUNNER_TEMP/os-attach.plist" ]; then
-            python3 - "$RUNNER_TEMP/os-attach.plist" <<'PY' > "$RUNNER_TEMP/os-devices.txt" || true
-          import plistlib, sys
+        grep -n ''os_profile'' device/board.toml
 
-          entities = plistlib.load(open(sys.argv[1], 'rb'))['system-entities']
-          for entity in entities:
-              if entity.get('dev-entry'):
-                  print(entity['dev-entry'])
-          PY
-            while read -r device; do hdiutil detach "$device" -force || true; done < "$RUNNER_TEMP/os-devices.txt"
-          fi
-          rm -rf "$RUNNER_TEMP/seed-work" || true
-          df -h /System/Volumes/Data
+        # kits/VerifiedRoot is a gitlink, so the pinned kit commit only appears
 
-      - name: Fetch and decrypt the SystemOS member
-        run: |
-          set -euo pipefail
-          set -x
-          cd UniXNU
-          ./unixnu ipsw fetch 'Cryptex1,SystemOS' -D ../device --out "$GITHUB_WORKSPACE/out" --ipsw "$IPSW_URL"
-          cd ..
-          # The owner key made for the OS window is still in build/verified-root-host/keys,
-          # so the second window is signed with the same anchor the kernel will link.
-          python3 - SystemOS <<'PY'
-          import ctypes, hashlib, json, os, shutil, sys, uuid
-          from pathlib import Path
+        # after a submodule fetch; --depth 1 can miss a pinned commit.
 
-          name = sys.argv[1]
-          root = Path(os.environ['GITHUB_WORKSPACE'])
-          unixnu = root / 'UniXNU'
-          sys.path.insert(0, str(unixnu / 'scripts'))
-          sys.path.insert(0, str(unixnu / 'kits' / 'VerifiedRoot' / 'tools'))
-          from unixnu.udif import Image
-          import manifest as kit
+        git -C UniXNU submodule update --init drivers/DarwinBoot kits/VerifiedRoot
 
-          def digest(chunks):
-              hasher, size = hashlib.sha256(), 0
-              for chunk in chunks:
-                  hasher.update(chunk)
-                  size += len(chunk)
-              return hasher.hexdigest(), size
+        test -f UniXNU/drivers/DarwinBoot/Test/packed_ramdisk.py
 
-          cache = root / 'out' / 'ipsw' / os.environ['IPSW_BUILD']
-          record = None
-          for candidate in sorted(cache.glob('*.json')):
-              data = json.loads(candidate.read_text())
-              if data.get('component') == 'Cryptex1,SystemOS':
-                  record = data
-          if record is None:
-              sys.exit('SystemOS: no extraction record')
-          archive = cache / Path(record['member']).name
-          sys.path.insert(0, str(unixnu / 'scripts'))
-          from unixnu.ipsw import decrypt_aea
-          if archive.is_file():
-              print(f'SystemOS: decrypting {archive.name} ({archive.stat().st_size} B)', flush=True)
-              plain = decrypt_aea(archive)
-              archive.unlink()
-          else:
-              plain = cache / Path(record['member']).stem
-          with plain.open('rb', buffering=0) as handle:
-              image_sha, image_bytes = digest(iter(lambda: handle.read(8 << 20), b''))
-          raw_sha, raw_bytes = digest(Image(plain).blocks())
-          pin = os.environ['SYSTEMOS_IMAGE_SHA256']
-          print(f'SystemOS: {plain.name} {image_bytes} B sha256 {image_sha}')
-          print(f'SystemOS: raw disk {raw_bytes} B sha256 {raw_sha}')
-          if raw_sha != pin:
-              print(f'::warning title=profile pin::SystemOS raw disk sha256 {raw_sha} differs from '
-                    f'the profile pin {pin}')
-          (cache / 'image-SystemOS.json').write_text(json.dumps(dict(
-              component='Cryptex1,SystemOS', member=Path(record['member']).name, image=str(plain),
-              image_bytes=image_bytes, image_sha256=image_sha, raw_bytes=raw_bytes,
-              raw_sha256=raw_sha, profile_pin=pin, pins_matched=raw_sha == pin), indent=2) + '\n')
-          PY
-          df -h /System/Volumes/Data | tail -1 >> artifacts/disk-log.txt
+        test -f UniXNU/kits/VerifiedRoot/tests/check.py
 
-      - name: Sign the SystemOS policy over the raw stream
-        run: |
-          set -euo pipefail
-          set -x
-          python3 - SystemOS <<'PY'
-          import ctypes, hashlib, json, os, shutil, sys, uuid
-          from pathlib import Path
+        test -f UniXNU/kits/VerifiedRoot/tools/manifest.py
 
-          name = sys.argv[1]
-          root = Path(os.environ['GITHUB_WORKSPACE'])
-          unixnu = root / 'UniXNU'
-          sys.path.insert(0, str(unixnu / 'scripts'))
-          sys.path.insert(0, str(unixnu / 'kits' / 'VerifiedRoot' / 'tools'))
-          from unixnu.udif import Image
-          import manifest as kit
+        test -f UniXNU/scripts/make-root-policies.py
 
-          build = root / 'out' / 'ipsw' / os.environ['IPSW_BUILD']
-          images = json.loads((build / f'image-{name}.json').read_text())
-          host = unixnu / 'build' / 'verified-root-host'
-          keys = host / 'keys'
-          library = ctypes.CDLL(str((host / 'verified-root.dylib').resolve()))
-          generation = int(os.environ['POLICY_GENERATION'])
-          volume = os.environ['SYSTEMOS_VOLUME_UUID']
+        test -f device/scripts/build-data-seed.py
 
-          class View(ctypes.Structure):
-              _fields_ = [('hashes', ctypes.c_void_p), ('image_bytes', ctypes.c_uint64),
-                          ('block_count', ctypes.c_uint64), ('generation', ctypes.c_uint64),
-                          ('volume_uuid', ctypes.c_uint8 * 16), ('image_sha256', ctypes.c_uint8 * 32)]
+        git -C device log -1 --oneline
 
-          class Raw:
-              def __init__(self, path):
-                  self.image = Image(path)
-                  self.blocks = self.image.blocks()
-                  self.buffer = bytearray()
+        git -C UniXNU log -1 --oneline
 
-              def read(self, count):
-                  while len(self.buffer) < count:
-                      try:
-                          self.buffer += next(self.blocks)
-                      except StopIteration:
-                          break
-                  data = bytes(self.buffer[:count])
-                  del self.buffer[:count]
-                  return data
+        '
+    - name: Install the macOS-only tools
+      run: "set -x\nbrew install blacktop/tap/ipsw openssl@3 dtc\n# aea and compression_tool\
+        \ ship with macOS; ipsw fetches the AEA key and\n# lzfse decodes the kernelcache;\
+        \ dtc compiles the board device tree.\nfor tool in aea compression_tool ipsw\
+        \ openssl hdiutil diskutil xcrun python3 make dtc; do\n  command -v \"$tool\"\
+        \ndone\nipsw version || true\necho \"OPENSSL_PREFIX=$(brew --prefix openssl@3)\"\
+        \ >> \"$GITHUB_ENV\"\n"
+    - name: Fetch the sources and pin the lock
+      run: 'set -euo pipefail
 
-          library.vr_host_open.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
-                                           ctypes.c_uint64, ctypes.POINTER(View)]
-          library.vr_host_block.argtypes = [ctypes.POINTER(View), ctypes.c_uint64,
-                                            ctypes.c_void_p, ctypes.c_size_t]
+        cd UniXNU
 
-          image = Path(images['image'])
-          work = unixnu / 'build' / f'verified-root-{name}'
-          if work.exists():
-              shutil.rmtree(work)
-          reader = Raw(image)
-          record = kit.make(reader, reader.image.size, keys / 'owner.pem',
-                            keys / 'owner-public.pem', uuid.UUID(volume), generation, work)
-          encoded = ctypes.create_string_buffer((work / 'manifest.bin').read_bytes())
-          anchor_bytes = (work / 'trusted-key.bin').read_bytes()
-          if len(anchor_bytes) != 395:
-              sys.exit(f'{name}: trusted key is {len(anchor_bytes)} bytes, expected 395')
-          anchor = ctypes.create_string_buffer(anchor_bytes)
-          view = View()
-          status = library.vr_host_open(encoded, len(encoded) - 1, anchor, generation, ctypes.byref(view))
-          if status or bytes(view.volume_uuid) != uuid.UUID(volume).bytes:
-              sys.exit(f'{name}: manifest authentication failed ({status})')
-          digest = hashlib.sha256()
-          replay = Raw(image)
-          for index in range(view.block_count):
-              block = replay.read(min(4096, view.image_bytes - index * 4096))
-              if library.vr_host_block(ctypes.byref(view), index, block, len(block)) != 0:
-                  sys.exit(f'{name}: block {index} failed authentication')
-              digest.update(block)
-          if digest.hexdigest() != bytes(view.image_sha256).hex():
-              sys.exit(f'{name}: image digest differs from the signed metadata')
-          envelope = (work / 'manifest.bin').read_bytes()
-          if len(envelope) != 544 + 32 * view.block_count or envelope[56:88].hex() != digest.hexdigest():
-              sys.exit(f'{name}: the signed envelope does not describe the image')
-          destination = root / 'policies' / name
-          destination.mkdir(parents=True, exist_ok=True)
-          (destination / 'manifest.header.bin').write_bytes(envelope[:544])
-          shutil.copyfile(work / 'manifest.bin', destination / 'manifest.bin')
-          shutil.copyfile(work / 'hashes.bin', destination / 'hashes.bin')
-          shutil.copyfile(work / 'trusted-key.bin', destination / 'trusted-key.bin')
-          verification = dict(image_bytes=view.image_bytes, blocks_verified=view.block_count,
-                              image_sha256=digest.hexdigest(), volume_uuid=volume.upper(),
-                              generation=view.generation,
-                              trusted_key_sha256=hashlib.sha256(anchor_bytes).hexdigest(),
-                              real_c_signature_and_block_verification=True,
-                              original_image_modified=False, host_only=True,
-                              boot_root_authenticated=False, qemu_tested=False, hardware_tested=False)
-          (destination / 'verification.json').write_text(json.dumps(verification, indent=2) + '\n')
-          print(f'{name}: {view.block_count} blocks verified, raw {view.image_bytes} B')
-          PY
-          echo '--- anchors (must be identical for both windows) ---'
-          shasum -a 256 policies/OS/trusted-key.bin policies/SystemOS/trusted-key.bin
-          test "$(shasum -a 256 policies/OS/trusted-key.bin | cut -d' ' -f1)" = \
-               "$(shasum -a 256 policies/SystemOS/trusted-key.bin | cut -d' ' -f1)"
-          cat policies/OS/verification.json policies/SystemOS/verification.json
+        ./unixnu fetch -D ../device --out "$GITHUB_WORKSPACE/out"
 
-      - name: Drop the decrypted images
-        run: |
-          set -x
-          # Everything that needs an image has run; the kernel build needs the disk.
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
+        git -C ../device status --porcelain | head -20
 
-          root = Path(os.environ['GITHUB_WORKSPACE'])
-          for name in ('OS', 'SystemOS'):
-              record = root / 'out' / 'ipsw' / os.environ['IPSW_BUILD'] / f'image-{name}.json'
-              if not record.is_file():
-                  continue
-              image = Path(json.loads(record.read_text())['image'])
-              if image.is_file():
-                  print(f'removing {image} ({image.stat().st_size} B)')
-                  image.unlink()
-          PY
-          df -h /System/Volumes/Data
-          df -h /System/Volumes/Data | tail -1 >> artifacts/disk-log.txt
+        '
+    - name: Download the prep artifacts
+      uses: actions/download-artifact@v4
+      with:
+        name: nx769j-27-prep
+        path: prep
+        run-id: ${{ inputs.prep_run_id }}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+    - name: Install the prep artifacts where the build expects them
+      run: 'set -euo pipefail
 
-      - name: Pin the seed volume UUID and select the defconfig
-        run: |
-          set -euo pipefail
-          set -x
-          ls -l "$GITHUB_WORKSPACE/seed" || true
-          SEED_JSON="$(ls "$GITHUB_WORKSPACE"/seed/*.dbr.json 2>/dev/null | head -1)"
-          if [ -n "$SEED_JSON" ]; then
-            cat "$SEED_JSON"
-            SEED_UUID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["volume_uuid"].upper())' "$SEED_JSON")"
-            echo "seed volume uuid: $SEED_UUID"
-          else
-            SEED_UUID=""
-            echo "::warning title=seed::no seed sidecar in $GITHUB_WORKSPACE/seed; keeping the UUID already in the defconfig"
-          fi
-          grep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID' device/configs/nx769j_defconfig
-          if [ -n "$SEED_UUID" ]; then
-          python3 - "$SEED_UUID" <<'PY'
-          import os, re, sys
-          from pathlib import Path
+        mkdir -p out/ipsw/24A446 device/scripts/policies
 
-          uuid = sys.argv[1]
-          path = Path(os.environ['GITHUB_WORKSPACE']) / 'device' / 'configs' / 'nx769j_defconfig'
-          text = path.read_text()
-          pattern = re.compile(r'^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=.*$', re.MULTILINE)
-          if not pattern.search(text):
-              sys.exit(f'{path}: no CONFIG_XNU_OWNER_DATA_VOLUME_UUID line')
-          path.write_text(pattern.sub(f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="{uuid}"', text))
-          print(pattern.search(path.read_text()).group(0))
-          PY
-          fi
-          rm -f device/.config
-          cd UniXNU
-          ./unixnu defconfig nx769j_defconfig -D ../device --out "$GITHUB_WORKSPACE/out"
-          CFG=$(find "$GITHUB_WORKSPACE/out" -maxdepth 6 -name .config -path '*nx769j/.config' | head -1)
-          echo "generated config: $CFG"
-          test -n "$CFG"
-          grep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID' "$CFG"
+        if [ -f prep/kernelcache.decompressed ]; then cp -a prep/kernelcache.decompressed
+        out/ipsw/24A446/; fi
 
-      - name: Assemble the build tree and install the policies
-        run: |
-          set -euo pipefail
-          set -x
-          cd UniXNU
-          ./unixnu tree -D ../device --out "$GITHUB_WORKSPACE/out"
-          TREE="$(ls -d "$GITHUB_WORKSPACE"/out/*/"$OS_PROFILE"/*/tree | head -1)"
-          echo "tree: $TREE"
-          test -d "$TREE"
-          POLICY="$TREE/scripts/policies/$OS_PROFILE"
-          mkdir -p "$POLICY"
-          for window in OS SystemOS; do
-            mkdir -p "$POLICY/$window"
-            cp "$GITHUB_WORKSPACE/policies/$window/manifest.header.bin" \
-               "$GITHUB_WORKSPACE/policies/$window/manifest.bin" \
-               "$GITHUB_WORKSPACE/policies/$window/hashes.bin" \
-               "$GITHUB_WORKSPACE/policies/$window/trusted-key.bin" \
-               "$GITHUB_WORKSPACE/policies/$window/verification.json" "$POLICY/$window/"
-            test "$(wc -c < "$POLICY/$window/trusted-key.bin" | tr -d ' ')" = 395
-            test -s "$POLICY/$window/manifest.bin"
-          done
-          ls -lR "$POLICY"
-          CFG=$(find "$GITHUB_WORKSPACE/out" -maxdepth 6 -name .config -path '*nx769j/.config' | head -1)
-          grep -n 'CONFIG_XNU_SOURCE_STORAGE' "$CFG" || true
-          df -h /System/Volumes/Data | tail -1 >> ../artifacts/disk-log.txt
+        if [ -d prep/policies ]; then cp -a prep/policies/. device/scripts/policies/;
+        fi
 
-      - name: Seed the board sources into the assembled tree
-        run: |
-          set -euo pipefail
-          TREE=$(ls -d "$GITHUB_WORKSPACE"/out/*/ipados-*/nx769j/tree | head -1)
-          SRC=$(find "$GITHUB_WORKSPACE" -maxdepth 4 -type f -name BootLog.c | head -1)
-          SRC=$(dirname "$SRC")
-          echo "board source dir: $SRC"
-          for f in BootLog.c BootReset.c BootProcessProbe.c BootUiTraceProbe.c BootProcessWorker.c \
-                   BootWatchdogPolicy.c BootDiagExport.c WifiFirmware.c BluetoothFirmware.c \
-                   SourceStorage.cpp SourceRootPolicies.cpp SourceRootBinding.cpp; do
-            cp -f "$SRC/$f" "$TREE/package/$f"
-          done
-          ls -l "$TREE/package" | grep -E 'BootLog|SourceStorage' || true
-          ls -l "$TREE/package" | grep -E 'BootLog|SourceStorage' || true
+        SEED=$(find prep/seed -name "*.dbr" | head -1 || true)
 
-      - name: Install llvm-objcopy
-        run: |
-          brew install llvm || true
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          "$(brew --prefix llvm)/bin/llvm-objcopy" --version | head -1
+        if [ -n "$SEED" ]; then echo "NX_DATA=$SEED" >> "$GITHUB_ENV"; echo "seed:
+        $SEED"; fi
 
-      - name: Link the build directory into the workspace root
-        run: |
-          set -euo pipefail
-          TREE=$(ls -d "$GITHUB_WORKSPACE"/out/*/ipados-*/nx769j/tree | head -1)
-          ln -sfn "$TREE/build" "$GITHUB_WORKSPACE/build"
-          ls -l "$GITHUB_WORKSPACE/build" | head -3
+        ls -l out/ipsw/24A446 | head -5
 
-      - name: Provide the fileset reference the 27 prelink stage wants
-        run: |
-          set -euo pipefail
-          TREE=$(ls -d "$GITHUB_WORKSPACE"/out/*/ipados-*/nx769j/tree | head -1)
-          REF="$TREE/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf"
-          mkdir -p "$(dirname "$REF")"
-          if [ ! -f "$REF" ] && [ -f "$TREE/scripts/build-fileset-release-reference.py" ]; then
-            python3 "$TREE/scripts/build-fileset-release-reference.py" --lto || true
-          fi
-          if [ ! -f "$REF" ]; then
-            SRC=$(ls "$TREE"/build/xnu/ios-obj/*/mach.development.bcm2837.unstripped 2>/dev/null | head -1 || true)
-            [ -n "$SRC" ] && cp -f "$SRC" "$REF"
-          fi
-          ls -l "$REF" || true
+        '
+    - name: Pin the seed volume UUID and select the defconfig
+      run: "set -euo pipefail\nset -x\nls -l \"$GITHUB_WORKSPACE/seed\" || true\n\
+        SEED_JSON=\"$(ls \"$GITHUB_WORKSPACE\"/seed/*.dbr.json 2>/dev/null | head\
+        \ -1)\"\nif [ -n \"$SEED_JSON\" ]; then\n  cat \"$SEED_JSON\"\n  SEED_UUID=\"\
+        $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"volume_uuid\"\
+        ].upper())' \"$SEED_JSON\")\"\n  echo \"seed volume uuid: $SEED_UUID\"\nelse\n\
+        \  SEED_UUID=\"\"\n  echo \"::warning title=seed::no seed sidecar in $GITHUB_WORKSPACE/seed;\
+        \ keeping the UUID already in the defconfig\"\nfi\ngrep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID'\
+        \ device/configs/nx769j_defconfig\nif [ -n \"$SEED_UUID\" ]; then\npython3\
+        \ - \"$SEED_UUID\" <<'PY'\nimport os, re, sys\nfrom pathlib import Path\n\n\
+        uuid = sys.argv[1]\npath = Path(os.environ['GITHUB_WORKSPACE']) / 'device'\
+        \ / 'configs' / 'nx769j_defconfig'\ntext = path.read_text()\npattern = re.compile(r'^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=.*$',\
+        \ re.MULTILINE)\nif not pattern.search(text):\n    sys.exit(f'{path}: no CONFIG_XNU_OWNER_DATA_VOLUME_UUID\
+        \ line')\npath.write_text(pattern.sub(f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID=\"\
+        {uuid}\"', text))\nprint(pattern.search(path.read_text()).group(0))\nPY\n\
+        fi\nrm -f device/.config\ncd UniXNU\n./unixnu defconfig nx769j_defconfig -D\
+        \ ../device --out \"$GITHUB_WORKSPACE/out\"\nCFG=$(find \"$GITHUB_WORKSPACE/out\"\
+        \ -maxdepth 6 -name .config -path '*nx769j/.config' | head -1)\necho \"generated\
+        \ config: $CFG\"\ntest -n \"$CFG\"\ngrep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID'\
+        \ \"$CFG\"\n"
+    - name: Assemble the build tree and install the policies
+      run: "set -euo pipefail\nset -x\ncd UniXNU\n./unixnu tree -D ../device --out\
+        \ \"$GITHUB_WORKSPACE/out\"\nTREE=\"$(ls -d \"$GITHUB_WORKSPACE\"/out/*/\"\
+        $OS_PROFILE\"/*/tree | head -1)\"\necho \"tree: $TREE\"\ntest -d \"$TREE\"\
+        \nPOLICY=\"$TREE/scripts/policies/$OS_PROFILE\"\nmkdir -p \"$POLICY\"\nfor\
+        \ window in OS SystemOS; do\n  mkdir -p \"$POLICY/$window\"\n  cp \"$GITHUB_WORKSPACE/policies/$window/manifest.header.bin\"\
+        \ \\\n     \"$GITHUB_WORKSPACE/policies/$window/manifest.bin\" \\\n     \"\
+        $GITHUB_WORKSPACE/policies/$window/hashes.bin\" \\\n     \"$GITHUB_WORKSPACE/policies/$window/trusted-key.bin\"\
+        \ \\\n     \"$GITHUB_WORKSPACE/policies/$window/verification.json\" \"$POLICY/$window/\"\
+        \n  test \"$(wc -c < \"$POLICY/$window/trusted-key.bin\" | tr -d ' ')\" =\
+        \ 395\n  test -s \"$POLICY/$window/manifest.bin\"\ndone\nls -lR \"$POLICY\"\
+        \nCFG=$(find \"$GITHUB_WORKSPACE/out\" -maxdepth 6 -name .config -path '*nx769j/.config'\
+        \ | head -1)\ngrep -n 'CONFIG_XNU_SOURCE_STORAGE' \"$CFG\" || true\ndf -h\
+        \ /System/Volumes/Data | tail -1 >> ../artifacts/disk-log.txt\n"
+    - name: Seed the board sources into the assembled tree
+      run: "set -euo pipefail\nTREE=$(ls -d \"$GITHUB_WORKSPACE\"/out/*/ipados-*/nx769j/tree\
+        \ | head -1)\nSRC=$(find \"$GITHUB_WORKSPACE\" -maxdepth 4 -type f -name BootLog.c\
+        \ | head -1)\nSRC=$(dirname \"$SRC\")\necho \"board source dir: $SRC\"\nfor\
+        \ f in BootLog.c BootReset.c BootProcessProbe.c BootUiTraceProbe.c BootProcessWorker.c\
+        \ \\\n         BootWatchdogPolicy.c BootDiagExport.c WifiFirmware.c BluetoothFirmware.c\
+        \ \\\n         SourceStorage.cpp SourceRootPolicies.cpp SourceRootBinding.cpp;\
+        \ do\n  cp -f \"$SRC/$f\" \"$TREE/package/$f\"\ndone\nls -l \"$TREE/package\"\
+        \ | grep -E 'BootLog|SourceStorage' || true\nls -l \"$TREE/package\" | grep\
+        \ -E 'BootLog|SourceStorage' || true\n"
+    - name: Install llvm-objcopy
+      run: 'brew install llvm || true
 
-      - name: Drop the fileset reference argument
-        run: |
-          set -euo pipefail
-          P=$(find "$GITHUB_WORKSPACE/UniXNU" -maxdepth 6 -name profile.toml | grep 24A446 | head -1)
-          test -n "$P" || { echo "no 24A446 profile.toml under $GITHUB_WORKSPACE/UniXNU"; find "$GITHUB_WORKSPACE/UniXNU" -maxdepth 6 -name profile.toml | head -20; exit 1; }
-          echo "profile: $P"
-          python3 "$GITHUB_WORKSPACE/device/scripts/drop-fileset-reference.py" "$P"
+        echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
 
-      - name: Drop reviewed prelink sites this port cannot satisfy
-        run: |
-          set -euo pipefail
-          for F in $(find "$GITHUB_WORKSPACE/UniXNU/kits/XnuPrelink/fixtures" -name 'fileset-24A446-*.json'); do
-            python3 "$GITHUB_WORKSPACE/device/scripts/drop-missing-prelink-sites.py" "$F"
-          done
+        "$(brew --prefix llvm)/bin/llvm-objcopy" --version | head -1
 
-      - name: Build the kernel
-        run: |
-          export XNU_KERNEL_CHAINED_FIXUPS=1
-          set -euo pipefail
-          set -x
-          cd UniXNU
-          mkdir -p "$GITHUB_WORKSPACE/artifacts/payload"
-          ./unixnu build kernel -D ../device -j 4 --out "$GITHUB_WORKSPACE/out" --ipsw "$IPSW_URL" 2>&1 | tee "$GITHUB_WORKSPACE/artifacts/payload/build-kernel.log"
-          df -h /System/Volumes/Data | tail -1 >> "$GITHUB_WORKSPACE/artifacts/disk-log.txt"
+        '
+    - name: Link the build directory into the workspace root
+      run: 'set -euo pipefail
 
-      - name: Build the payload
-        run: |
-          set -euo pipefail
-          set -x
-          cd UniXNU
-          SEED="$GITHUB_WORKSPACE/seed/nx769j-data.dbr"
-          test -f "$SEED"
-          ./unixnu build payload -D ../device \
-            --out "$GITHUB_WORKSPACE/out" \
-            --unique-chip-id "${UNIQUE_CHIP_ID}" \
-            --ipsw "$IPSW_URL" \
-            --data-ramdisk "$SEED" 2>&1 | tee "$GITHUB_WORKSPACE/artifacts/payload/build-payload.log"
-          PAYLOAD="$(ls -d "$GITHUB_WORKSPACE"/out/*/"$OS_PROFILE"/* | head -1)/payload"
-          ls -l "$PAYLOAD"
-          cp "$PAYLOAD/payload.img" "$PAYLOAD/payload.json" "$GITHUB_WORKSPACE/artifacts/payload/"
-          shasum -a 256 "$GITHUB_WORKSPACE/artifacts/payload/payload.img" | tee "$GITHUB_WORKSPACE/artifacts/payload/payload.img.sha256"
-          df -h /System/Volumes/Data | tail -1 >> "$GITHUB_WORKSPACE/artifacts/disk-log.txt"
+        TREE=$(ls -d "$GITHUB_WORKSPACE"/out/*/ipados-*/nx769j/tree | head -1)
 
-      - name: Record the kernel hash
-        run: |
-          set -euo pipefail
-          set -x
-          cd UniXNU
-          KERNEL="$(ls -d "$GITHUB_WORKSPACE"/out/*/"$OS_PROFILE"/* | head -1)/kernel/kernel.macho"
-          test -f "$KERNEL"
-          shasum -a 256 "$KERNEL" | tee "$GITHUB_WORKSPACE/artifacts/payload/kernel.macho.sha256"
-          cp "$KERNEL" "$GITHUB_WORKSPACE/artifacts/payload/kernel.macho"
+        ln -sfn "$TREE/build" "$GITHUB_WORKSPACE/build"
 
-      - name: Pack the vendor_boot image when a stock image is supplied
-        id: vendor
-        run: |
-          set -euo pipefail
-          set -x
-          STOCK_URL="${INPUT_STOCK_VENDOR_BOOT_URL}"
-          if [ -z "$STOCK_URL" ]; then
-            echo "::warning title=vendor_boot::no stock_vendor_boot_url input; vendor_boot.img is not built. The payload below is the vendor ramdisk the stock image takes."
-            echo "built=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          cd UniXNU
-          STAGE="$GITHUB_WORKSPACE/artifacts/vendor-boot"
-          PAYLOAD="$(ls -d "$GITHUB_WORKSPACE"/out/*/"$OS_PROFILE"/* | head -1)/payload/payload.img"
-          test -f "$PAYLOAD"
-          curl -fL --retry 3 -o "$RUNNER_TEMP/stock_vendor_boot.img" "$STOCK_URL"
-          shasum -a 256 "$RUNNER_TEMP/stock_vendor_boot.img"
-          ./unixnu vendor_boot -D ../device \
-            --out "$GITHUB_WORKSPACE/out" \
-            --stock "$RUNNER_TEMP/stock_vendor_boot.img" \
-            --ramdisk "$PAYLOAD" \
-            --ramdisk-addr "$VENDOR_RAMDISK_ADDR" \
-            -o "$STAGE/vendor_boot.img" 2>&1 | tee "$STAGE/build-vendor_boot.log"
-          test -f "$STAGE/vendor_boot.json"
-          ls -l "$STAGE"
-          echo "built=true" >> "$GITHUB_OUTPUT"
-        env:
-          INPUT_STOCK_VENDOR_BOOT_URL: ${{ inputs.stock_vendor_boot_url }}
+        ls -l "$GITHUB_WORKSPACE/build" | head -3
 
-      - name: Pack the boot image when a firmware volume is supplied
-        id: bootimg
-        run: |
-          set -euo pipefail
-          set -x
-          FD_URL="${INPUT_FIRMWARE_FD_URL}"
-          if [ -z "$FD_URL" ]; then
-            echo "::warning title=boot.img::no firmware_fd_url input; boot.img is not built. ./unixnu bootimg needs the Mu-Silicium checkout and an FD of exactly 0x300000 bytes (scripts/unixnu/bootimg.py:78-90)."
-            echo "built=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          curl -fL --retry 3 -o "$RUNNER_TEMP/SILICIUM_UEFI.fd" "$FD_URL"
-          ls -l "$RUNNER_TEMP/SILICIUM_UEFI.fd"
-          test "$(wc -c < "$RUNNER_TEMP/SILICIUM_UEFI.fd" | tr -d ' ')" = 3145728
-          git -C "$RUNNER_TEMP" clone --depth 1 --branch "${INPUT_UEFI_REF}" \
-            "https://github.com/${INPUT_UEFI_REPOSITORY}.git" uefi || \
-            { rm -rf "$RUNNER_TEMP/uefi"; git -C "$RUNNER_TEMP" clone --depth 1 \
-              "https://github.com/${INPUT_UEFI_REPOSITORY}.git" uefi; }
-          ls "$RUNNER_TEMP/uefi/Resources/Scripts/mkbootimg.py"
-          cd UniXNU
-          TREE="$(ls -d "$GITHUB_WORKSPACE"/out/*/"$OS_PROFILE"/*/tree | head -1)"
-          DTB="$(find "$TREE" "$GITHUB_WORKSPACE/out" -name 'hardware.dtb' -o -name 'nx769j.dtb' 2>/dev/null | head -1)"
-          echo "dtb: $DTB"
-          test -n "$DTB"
-          STAGE="$GITHUB_WORKSPACE/artifacts/boot"
-          ./unixnu bootimg -D ../device \
-            --out "$GITHUB_WORKSPACE/out" \
-            --uefi "$RUNNER_TEMP/uefi" \
-            --fd "$RUNNER_TEMP/SILICIUM_UEFI.fd" \
-            --dtb "$DTB" \
-            -o "$STAGE/boot.img" 2>&1 | tee "$STAGE/build-bootimg.log"
-          ls -l "$STAGE"
-          echo "built=true" >> "$GITHUB_OUTPUT"
-        env:
-          INPUT_FIRMWARE_FD_URL: ${{ inputs.firmware_fd_url }}
-          INPUT_UEFI_REPOSITORY: ${{ inputs.uefi_repository }}
-          INPUT_UEFI_REF: ${{ inputs.uefi_ref }}
+        '
+    - name: Provide the fileset reference the 27 prelink stage wants
+      run: "set -euo pipefail\nTREE=$(ls -d \"$GITHUB_WORKSPACE\"/out/*/ipados-*/nx769j/tree\
+        \ | head -1)\nREF=\"$TREE/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf\"\
+        \nmkdir -p \"$(dirname \"$REF\")\"\nif [ ! -f \"$REF\" ] && [ -f \"$TREE/scripts/build-fileset-release-reference.py\"\
+        \ ]; then\n  python3 \"$TREE/scripts/build-fileset-release-reference.py\"\
+        \ --lto || true\nfi\nif [ ! -f \"$REF\" ]; then\n  SRC=$(ls \"$TREE\"/build/xnu/ios-obj/*/mach.development.bcm2837.unstripped\
+        \ 2>/dev/null | head -1 || true)\n  [ -n \"$SRC\" ] && cp -f \"$SRC\" \"$REF\"\
+        \nfi\nls -l \"$REF\" || true\n"
+    - name: Drop the fileset reference argument
+      run: 'set -euo pipefail
 
-      - name: Write the build report
-        run: |
-          set -euo pipefail
-          set -x
-          python3 - <<'PY'
-          import hashlib, json, os
-          from pathlib import Path
+        P=$(find "$GITHUB_WORKSPACE/UniXNU" -maxdepth 6 -name profile.toml | grep
+        24A446 | head -1)
 
-          root = Path(os.environ['GITHUB_WORKSPACE'])
-          out = root / 'artifacts'
-          payload_dir = out / 'payload'
-          lines = ['# nx769j iPadOS 27 build report', '']
-          lines.append(f'profile: {os.environ["OS_PROFILE"]}')
-          lines.append(f'device repo: {os.environ["DEVICE_REPOSITORY"]}@{os.environ["DEVICE_REF"]}')
-          lines.append(f'UniXNU repo: {os.environ["UNIXNU_REPOSITORY"]}@{os.environ["UNIXNU_REF"]}')
-          lines.append(f'IPSW: {os.environ["IPSW_URL"]}')
-          lines.append(f'IPSW sha256 pin: {os.environ.get("IPSW_SHA256") or "none in the repositories"}')
-          lines.append(f'unique chip id: {os.environ.get("UNIQUE_CHIP_ID")}')
-          lines.append('')
-          for name in ('OS', 'SystemOS'):
-              record = root / 'out' / 'ipsw' / os.environ['IPSW_BUILD'] / f'image-{name}.json'
-              if record.is_file():
-                  entry = json.loads(record.read_text())
-                  lines.append(f'{name}: member {entry["member"]}, decrypted {entry["image_bytes"]} B, '
-                               f'raw disk {entry["raw_bytes"]} B sha256 {entry["raw_sha256"]} '
-                               f'(pin {"matches" if entry["pins_matched"] else "DIFFERS"})')
-          lines.append('')
-          for name in ('OS', 'SystemOS'):
-              verification = root / 'policies' / name / 'verification.json'
-              if verification.is_file():
-                  entry = json.loads(verification.read_text())
-                  lines.append(f'policy {name}: {entry["blocks_verified"]} blocks, '
-                               f'image {entry["image_sha256"]}, anchor {entry["trusted_key_sha256"]}')
-          seed_json = root / 'seed' / 'nx769j-data.dbr.json'
-          if seed_json.is_file():
-              seed = json.loads(seed_json.read_text())
-              lines.append(f'seed: {seed.get("output_bytes")} B sha256 {seed.get("output_sha256")} '
-                           f'volume uuid {seed.get("volume_uuid")}')
-          for label, path in (('payload', payload_dir / 'payload.img'),
-                              ('kernel', payload_dir / 'kernel.macho'),
-                              ('vendor_boot', out / 'vendor-boot' / 'vendor_boot.img'),
-                              ('boot', out / 'boot' / 'boot.img')):
-              if path.is_file():
-                  digest = hashlib.sha256()
-                  with path.open('rb') as handle:
-                      for chunk in iter(lambda: handle.read(8 << 20), b''):
-                          digest.update(chunk)
-                  lines.append(f'{label}: {path.stat().st_size} B sha256 {digest.hexdigest()}')
-          lines.append('')
-          lines.append('disk (root volume, one line per phase):')
-          disk_log = out / 'disk-log.txt'
-          if disk_log.is_file():
-              lines.extend(disk_log.read_text().splitlines())
-          lines.append('')
-          lines.append('git heads:')
-          import subprocess
-          for repo in ('device', 'UniXNU'):
-              directory = Path(os.environ['GITHUB_WORKSPACE']) / repo
-              result = subprocess.run(['git', '-C', str(directory), 'log', '-1', '--oneline'],
-                                      capture_output=True, text=True)
-              lines.append(f'{repo}: {result.stdout.strip() or result.stderr.strip()}')
-          (out / 'build-report.txt').write_text('\n'.join(lines) + '\n')
-          print('\n'.join(lines))
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write('### nx769j iPadOS 27 build\n\n```\n')
-              summary.write('\n'.join(lines))
-              summary.write('\n```\n')
-          PY
-          # The hashes of both checkouts are data, so read them with git rather than python.
-          {
-            echo ''
-            echo 'git heads:'
-            git -C device log -1 --oneline
-            git -C UniXNU log -1 --oneline
-            echo ''
-            echo 'policies installed into the tree:'
-            ls -lR "$(ls -d UniXNU/out/*/"$OS_PROFILE"/*/tree | head -1)/scripts/policies/$OS_PROFILE" || true
-          } >> artifacts/build-report.txt
-          cat artifacts/build-report.txt
+        test -n "$P" || { echo "no 24A446 profile.toml under $GITHUB_WORKSPACE/UniXNU";
+        find "$GITHUB_WORKSPACE/UniXNU" -maxdepth 6 -name profile.toml | head -20;
+        exit 1; }
 
-      - name: Upload the payload
-        uses: actions/upload-artifact@v4
-        with:
-          name: nx769j-27-payload
-          path: |
-            artifacts/payload/payload.json
-            artifacts/payload/kernel.macho.sha256
-            artifacts/build-report.txt
-          if-no-files-found: error
-          retention-days: 5
-          compression-level: 0
+        echo "profile: $P"
 
-      - name: Upload the vendor_boot image
-        if: steps.vendor.outputs.built == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: nx769j-27-vendor-boot
-          path: |
-            artifacts/vendor-boot/vendor_boot.img
-            artifacts/vendor-boot/vendor_boot.json
-          if-no-files-found: error
-          retention-days: 5
-          compression-level: 0
+        python3 "$GITHUB_WORKSPACE/device/scripts/drop-fileset-reference.py" "$P"
 
-      - name: Upload the boot image
-        if: steps.bootimg.outputs.built == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: nx769j-27-boot
-          path: artifacts/boot/boot.img
-          if-no-files-found: error
-          retention-days: 5
-          compression-level: 0
+        '
+    - name: Drop reviewed prelink sites this port cannot satisfy
+      run: "set -euo pipefail\nfor F in $(find \"$GITHUB_WORKSPACE/UniXNU/kits/XnuPrelink/fixtures\"\
+        \ -name 'fileset-24A446-*.json'); do\n  python3 \"$GITHUB_WORKSPACE/device/scripts/drop-missing-prelink-sites.py\"\
+        \ \"$F\"\ndone\n"
+    - name: Build the kernel
+      run: 'export XNU_KERNEL_CHAINED_FIXUPS=1
 
-      - name: Failure diagnostics
-        if: failure()
-        run: |
-          set -x
-          df -h /System/Volumes/Data || true
-          hdiutil info | tail -40 || true
-          git -C device log -1 --oneline || true
-          git -C UniXNU log -1 --oneline || true
-          LOGS="$(ls -d UniXNU/out/*/"$OS_PROFILE"/*/logs 2>/dev/null | head -1)"
-          if [ -n "$LOGS" ]; then
-            for log in "$LOGS"/*.log; do
-              echo "===== $log ====="
-              tail -120 "$log"
-            done
-          fi
-          {
-            echo '### nx769j iPadOS 27 build failed'
-            echo '```'
-            df -h /System/Volumes/Data 2>&1 || true
-            if [ -n "$LOGS" ]; then
-              for log in "$LOGS"/*.log; do
-                echo "===== $log ====="
-                tail -40 "$log"
-              done
-            fi
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+        set -euo pipefail
+
+        set -x
+
+        cd UniXNU
+
+        mkdir -p "$GITHUB_WORKSPACE/artifacts/payload"
+
+        ./unixnu build kernel -D ../device -j 4 --out "$GITHUB_WORKSPACE/out" --ipsw
+        "$IPSW_URL" 2>&1 | tee "$GITHUB_WORKSPACE/artifacts/payload/build-kernel.log"
+
+        df -h /System/Volumes/Data | tail -1 >> "$GITHUB_WORKSPACE/artifacts/disk-log.txt"
+
+        '
+    - name: Build the payload
+      run: "set -euo pipefail\nset -x\ncd UniXNU\nSEED=\"$GITHUB_WORKSPACE/seed/nx769j-data.dbr\"\
+        \ntest -f \"$SEED\"\n./unixnu build payload -D ../device \\\n  --out \"$GITHUB_WORKSPACE/out\"\
+        \ \\\n  --unique-chip-id \"${UNIQUE_CHIP_ID}\" \\\n  --ipsw \"$IPSW_URL\"\
+        \ \\\n  --data-ramdisk \"$SEED\" 2>&1 | tee \"$GITHUB_WORKSPACE/artifacts/payload/build-payload.log\"\
+        \nPAYLOAD=\"$(ls -d \"$GITHUB_WORKSPACE\"/out/*/\"$OS_PROFILE\"/* | head -1)/payload\"\
+        \nls -l \"$PAYLOAD\"\ncp \"$PAYLOAD/payload.img\" \"$PAYLOAD/payload.json\"\
+        \ \"$GITHUB_WORKSPACE/artifacts/payload/\"\nshasum -a 256 \"$GITHUB_WORKSPACE/artifacts/payload/payload.img\"\
+        \ | tee \"$GITHUB_WORKSPACE/artifacts/payload/payload.img.sha256\"\ndf -h\
+        \ /System/Volumes/Data | tail -1 >> \"$GITHUB_WORKSPACE/artifacts/disk-log.txt\"\
+        \n"
+    - name: Record the kernel hash
+      run: 'set -euo pipefail
+
+        set -x
+
+        cd UniXNU
+
+        KERNEL="$(ls -d "$GITHUB_WORKSPACE"/out/*/"$OS_PROFILE"/* | head -1)/kernel/kernel.macho"
+
+        test -f "$KERNEL"
+
+        shasum -a 256 "$KERNEL" | tee "$GITHUB_WORKSPACE/artifacts/payload/kernel.macho.sha256"
+
+        cp "$KERNEL" "$GITHUB_WORKSPACE/artifacts/payload/kernel.macho"
+
+        '
+    - name: Pack the vendor_boot image when a stock image is supplied
+      id: vendor
+      run: "set -euo pipefail\nset -x\nSTOCK_URL=\"${INPUT_STOCK_VENDOR_BOOT_URL}\"\
+        \nif [ -z \"$STOCK_URL\" ]; then\n  echo \"::warning title=vendor_boot::no\
+        \ stock_vendor_boot_url input; vendor_boot.img is not built. The payload below\
+        \ is the vendor ramdisk the stock image takes.\"\n  echo \"built=false\" >>\
+        \ \"$GITHUB_OUTPUT\"\n  exit 0\nfi\ncd UniXNU\nSTAGE=\"$GITHUB_WORKSPACE/artifacts/vendor-boot\"\
+        \nPAYLOAD=\"$(ls -d \"$GITHUB_WORKSPACE\"/out/*/\"$OS_PROFILE\"/* | head -1)/payload/payload.img\"\
+        \ntest -f \"$PAYLOAD\"\ncurl -fL --retry 3 -o \"$RUNNER_TEMP/stock_vendor_boot.img\"\
+        \ \"$STOCK_URL\"\nshasum -a 256 \"$RUNNER_TEMP/stock_vendor_boot.img\"\n./unixnu\
+        \ vendor_boot -D ../device \\\n  --out \"$GITHUB_WORKSPACE/out\" \\\n  --stock\
+        \ \"$RUNNER_TEMP/stock_vendor_boot.img\" \\\n  --ramdisk \"$PAYLOAD\" \\\n\
+        \  --ramdisk-addr \"$VENDOR_RAMDISK_ADDR\" \\\n  -o \"$STAGE/vendor_boot.img\"\
+        \ 2>&1 | tee \"$STAGE/build-vendor_boot.log\"\ntest -f \"$STAGE/vendor_boot.json\"\
+        \nls -l \"$STAGE\"\necho \"built=true\" >> \"$GITHUB_OUTPUT\"\n"
+      env:
+        INPUT_STOCK_VENDOR_BOOT_URL: ${{ inputs.stock_vendor_boot_url }}
+    - name: Pack the boot image when a firmware volume is supplied
+      id: bootimg
+      run: "set -euo pipefail\nset -x\nFD_URL=\"${INPUT_FIRMWARE_FD_URL}\"\nif [ -z\
+        \ \"$FD_URL\" ]; then\n  echo \"::warning title=boot.img::no firmware_fd_url\
+        \ input; boot.img is not built. ./unixnu bootimg needs the Mu-Silicium checkout\
+        \ and an FD of exactly 0x300000 bytes (scripts/unixnu/bootimg.py:78-90).\"\
+        \n  echo \"built=false\" >> \"$GITHUB_OUTPUT\"\n  exit 0\nfi\ncurl -fL --retry\
+        \ 3 -o \"$RUNNER_TEMP/SILICIUM_UEFI.fd\" \"$FD_URL\"\nls -l \"$RUNNER_TEMP/SILICIUM_UEFI.fd\"\
+        \ntest \"$(wc -c < \"$RUNNER_TEMP/SILICIUM_UEFI.fd\" | tr -d ' ')\" = 3145728\n\
+        git -C \"$RUNNER_TEMP\" clone --depth 1 --branch \"${INPUT_UEFI_REF}\" \\\n\
+        \  \"https://github.com/${INPUT_UEFI_REPOSITORY}.git\" uefi || \\\n  { rm\
+        \ -rf \"$RUNNER_TEMP/uefi\"; git -C \"$RUNNER_TEMP\" clone --depth 1 \\\n\
+        \    \"https://github.com/${INPUT_UEFI_REPOSITORY}.git\" uefi; }\nls \"$RUNNER_TEMP/uefi/Resources/Scripts/mkbootimg.py\"\
+        \ncd UniXNU\nTREE=\"$(ls -d \"$GITHUB_WORKSPACE\"/out/*/\"$OS_PROFILE\"/*/tree\
+        \ | head -1)\"\nDTB=\"$(find \"$TREE\" \"$GITHUB_WORKSPACE/out\" -name 'hardware.dtb'\
+        \ -o -name 'nx769j.dtb' 2>/dev/null | head -1)\"\necho \"dtb: $DTB\"\ntest\
+        \ -n \"$DTB\"\nSTAGE=\"$GITHUB_WORKSPACE/artifacts/boot\"\n./unixnu bootimg\
+        \ -D ../device \\\n  --out \"$GITHUB_WORKSPACE/out\" \\\n  --uefi \"$RUNNER_TEMP/uefi\"\
+        \ \\\n  --fd \"$RUNNER_TEMP/SILICIUM_UEFI.fd\" \\\n  --dtb \"$DTB\" \\\n \
+        \ -o \"$STAGE/boot.img\" 2>&1 | tee \"$STAGE/build-bootimg.log\"\nls -l \"\
+        $STAGE\"\necho \"built=true\" >> \"$GITHUB_OUTPUT\"\n"
+      env:
+        INPUT_FIRMWARE_FD_URL: ${{ inputs.firmware_fd_url }}
+        INPUT_UEFI_REPOSITORY: ${{ inputs.uefi_repository }}
+        INPUT_UEFI_REF: ${{ inputs.uefi_ref }}
+    - name: Write the build report
+      run: "set -euo pipefail\nset -x\npython3 - <<'PY'\nimport hashlib, json, os\n\
+        from pathlib import Path\n\nroot = Path(os.environ['GITHUB_WORKSPACE'])\n\
+        out = root / 'artifacts'\npayload_dir = out / 'payload'\nlines = ['# nx769j\
+        \ iPadOS 27 build report', '']\nlines.append(f'profile: {os.environ[\"OS_PROFILE\"\
+        ]}')\nlines.append(f'device repo: {os.environ[\"DEVICE_REPOSITORY\"]}@{os.environ[\"\
+        DEVICE_REF\"]}')\nlines.append(f'UniXNU repo: {os.environ[\"UNIXNU_REPOSITORY\"\
+        ]}@{os.environ[\"UNIXNU_REF\"]}')\nlines.append(f'IPSW: {os.environ[\"IPSW_URL\"\
+        ]}')\nlines.append(f'IPSW sha256 pin: {os.environ.get(\"IPSW_SHA256\") or\
+        \ \"none in the repositories\"}')\nlines.append(f'unique chip id: {os.environ.get(\"\
+        UNIQUE_CHIP_ID\")}')\nlines.append('')\nfor name in ('OS', 'SystemOS'):\n\
+        \    record = root / 'out' / 'ipsw' / os.environ['IPSW_BUILD'] / f'image-{name}.json'\n\
+        \    if record.is_file():\n        entry = json.loads(record.read_text())\n\
+        \        lines.append(f'{name}: member {entry[\"member\"]}, decrypted {entry[\"\
+        image_bytes\"]} B, '\n                     f'raw disk {entry[\"raw_bytes\"\
+        ]} B sha256 {entry[\"raw_sha256\"]} '\n                     f'(pin {\"matches\"\
+        \ if entry[\"pins_matched\"] else \"DIFFERS\"})')\nlines.append('')\nfor name\
+        \ in ('OS', 'SystemOS'):\n    verification = root / 'policies' / name / 'verification.json'\n\
+        \    if verification.is_file():\n        entry = json.loads(verification.read_text())\n\
+        \        lines.append(f'policy {name}: {entry[\"blocks_verified\"]} blocks,\
+        \ '\n                     f'image {entry[\"image_sha256\"]}, anchor {entry[\"\
+        trusted_key_sha256\"]}')\nseed_json = root / 'seed' / 'nx769j-data.dbr.json'\n\
+        if seed_json.is_file():\n    seed = json.loads(seed_json.read_text())\n  \
+        \  lines.append(f'seed: {seed.get(\"output_bytes\")} B sha256 {seed.get(\"\
+        output_sha256\")} '\n                 f'volume uuid {seed.get(\"volume_uuid\"\
+        )}')\nfor label, path in (('payload', payload_dir / 'payload.img'),\n    \
+        \                ('kernel', payload_dir / 'kernel.macho'),\n             \
+        \       ('vendor_boot', out / 'vendor-boot' / 'vendor_boot.img'),\n      \
+        \              ('boot', out / 'boot' / 'boot.img')):\n    if path.is_file():\n\
+        \        digest = hashlib.sha256()\n        with path.open('rb') as handle:\n\
+        \            for chunk in iter(lambda: handle.read(8 << 20), b''):\n     \
+        \           digest.update(chunk)\n        lines.append(f'{label}: {path.stat().st_size}\
+        \ B sha256 {digest.hexdigest()}')\nlines.append('')\nlines.append('disk (root\
+        \ volume, one line per phase):')\ndisk_log = out / 'disk-log.txt'\nif disk_log.is_file():\n\
+        \    lines.extend(disk_log.read_text().splitlines())\nlines.append('')\nlines.append('git\
+        \ heads:')\nimport subprocess\nfor repo in ('device', 'UniXNU'):\n    directory\
+        \ = Path(os.environ['GITHUB_WORKSPACE']) / repo\n    result = subprocess.run(['git',\
+        \ '-C', str(directory), 'log', '-1', '--oneline'],\n                     \
+        \       capture_output=True, text=True)\n    lines.append(f'{repo}: {result.stdout.strip()\
+        \ or result.stderr.strip()}')\n(out / 'build-report.txt').write_text('\\n'.join(lines)\
+        \ + '\\n')\nprint('\\n'.join(lines))\nwith open(os.environ['GITHUB_STEP_SUMMARY'],\
+        \ 'a') as summary:\n    summary.write('### nx769j iPadOS 27 build\\n\\n```\\\
+        n')\n    summary.write('\\n'.join(lines))\n    summary.write('\\n```\\n')\n\
+        PY\n# The hashes of both checkouts are data, so read them with git rather\
+        \ than python.\n{\n  echo ''\n  echo 'git heads:'\n  git -C device log -1\
+        \ --oneline\n  git -C UniXNU log -1 --oneline\n  echo ''\n  echo 'policies\
+        \ installed into the tree:'\n  ls -lR \"$(ls -d UniXNU/out/*/\"$OS_PROFILE\"\
+        /*/tree | head -1)/scripts/policies/$OS_PROFILE\" || true\n} >> artifacts/build-report.txt\n\
+        cat artifacts/build-report.txt\n"
+    - name: Upload the payload
+      uses: actions/upload-artifact@v4
+      with:
+        name: nx769j-27-payload
+        path: 'artifacts/payload/payload.json
+
+          artifacts/payload/kernel.macho.sha256
+
+          artifacts/build-report.txt
+
+          '
+        if-no-files-found: error
+        retention-days: 5
+        compression-level: 0
+    - name: Upload the vendor_boot image
+      if: steps.vendor.outputs.built == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: nx769j-27-vendor-boot
+        path: 'artifacts/vendor-boot/vendor_boot.img
+
+          artifacts/vendor-boot/vendor_boot.json
+
+          '
+        if-no-files-found: error
+        retention-days: 5
+        compression-level: 0
+    - name: Upload the boot image
+      if: steps.bootimg.outputs.built == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: nx769j-27-boot
+        path: artifacts/boot/boot.img
+        if-no-files-found: error
+        retention-days: 5
+        compression-level: 0
+    - name: Failure diagnostics
+      if: failure()
+      run: "set -x\ndf -h /System/Volumes/Data || true\nhdiutil info | tail -40 ||\
+        \ true\ngit -C device log -1 --oneline || true\ngit -C UniXNU log -1 --oneline\
+        \ || true\nLOGS=\"$(ls -d UniXNU/out/*/\"$OS_PROFILE\"/*/logs 2>/dev/null\
+        \ | head -1)\"\nif [ -n \"$LOGS\" ]; then\n  for log in \"$LOGS\"/*.log; do\n\
+        \    echo \"===== $log =====\"\n    tail -120 \"$log\"\n  done\nfi\n{\n  echo\
+        \ '### nx769j iPadOS 27 build failed'\n  echo '```'\n  df -h /System/Volumes/Data\
+        \ 2>&1 || true\n  if [ -n \"$LOGS\" ]; then\n    for log in \"$LOGS\"/*.log;\
+        \ do\n      echo \"===== $log =====\"\n      tail -40 \"$log\"\n    done\n\
+        \  fi\n  echo '```'\n} >> \"$GITHUB_STEP_SUMMARY\"\n"
+'on':
+  workflow_dispatch:
+    inputs:
+      stock_vendor_boot_url:
+        description: https URL of the stock vendor_boot.img (needed for vendor_boot.img)
+        required: false
+        default: ''
+      firmware_fd_url:
+        description: https URL of SILICIUM_UEFI.fd, 0x300000 bytes (needed for boot.img)
+        required: false
+        default: ''
+      uefi_repository:
+        description: Mu-Silicium repository, checked out only when firmware_fd_url
+          is set
+        required: false
+        default: UniXNU/uefi-sheng
+      uefi_ref:
+        description: Mu-Silicium ref
+        required: false
+        default: sheng
+      unique_chip_id:
+        description: platform seed for the device tree (8 hex digits)
+        required: false
+        default: '0xE90FC445'
+      prep_run_id:
+        description: Run id of nx769j-27-prep (seed, policies, kernelcache)
+        required: true
+  push:
+    paths:
+    - .github/workflows/nx769j-27-build.yml
