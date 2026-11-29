@@ -72,3 +72,9 @@ __llvm_profile_write_buffer_internal(char *buffer, const char *data_begin, const
 #ifdef __cplusplus
 }
 #endif
+
+/* The fileset prelink stage seals __TEXT_EXEC,__text into a 32-byte FIPS HMAC
+ * field. XNU normally carries one from the corecrypto build; this port does not
+ * build that corecrypto, so provide the field the kit looks for. */
+__attribute__((used, section("__DATA,__fips_hmacs")))
+unsigned char nx769j_fips_hmacs[32];
