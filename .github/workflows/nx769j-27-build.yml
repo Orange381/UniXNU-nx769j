@@ -172,6 +172,18 @@ jobs:
         ls -l out/ipsw/24A446 | head -5
 
         '
+    - name: Install the prep seed where step 12 expects it
+      run: 'set -euo pipefail
+
+        mkdir -p seed
+
+        cp -a prep/seed/*.dbr seed/ 2>/dev/null || true
+
+        cp -a prep/seed/*.json seed/ 2>/dev/null || true
+
+        ls -l seed | head -5
+
+        '
     - name: Pin the seed volume UUID and select the defconfig
       run: "set -euo pipefail\nset -x\nls -l \"$GITHUB_WORKSPACE/seed\" || true\n\
         SEED_JSON=\"$(ls \"$GITHUB_WORKSPACE\"/seed/*.dbr.json 2>/dev/null | head\
