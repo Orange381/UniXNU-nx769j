@@ -156,12 +156,13 @@ jobs:
     - name: Install the prep artifacts where the build expects them
       run: 'set -euo pipefail
 
-        mkdir -p out/ipsw/24A446 device/scripts/policies
+        mkdir -p out/ipsw/24A446 policies device/scripts/policies
 
         if [ -f prep/kernelcache.decompressed ]; then cp -a prep/kernelcache.decompressed
         out/ipsw/24A446/; fi
 
-        if [ -d prep/policies ]; then cp -a prep/policies/. device/scripts/policies/;
+        if [ -d prep/policies ]; then cp -a prep/policies/. policies/ 2>/dev/null
+        || true; cp -a prep/policies/. device/scripts/policies/ 2>/dev/null || true;
         fi
 
         SEED=$(find prep/seed -name "*.dbr" | head -1 || true)
@@ -169,7 +170,7 @@ jobs:
         if [ -n "$SEED" ]; then echo "NX_DATA=$SEED" >> "$GITHUB_ENV"; echo "seed:
         $SEED"; fi
 
-        ls -l out/ipsw/24A446 | head -5
+        ls -l policies | head -5; ls -l out/ipsw/24A446 | head -5
 
         '
     - name: Install the prep seed where step 12 expects it

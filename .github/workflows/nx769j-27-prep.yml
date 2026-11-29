@@ -417,11 +417,12 @@ jobs:
         \ config: $CFG\"\ntest -n \"$CFG\"\ngrep -n 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID'\
         \ \"$CFG\"\n"
     - name: Pack the prep artifacts
-      run: "set -euo pipefail\nmkdir -p prep/policies prep/seed\ncp -a device/scripts/policies/*\
-        \ prep/policies/ 2>/dev/null || true\nfor D in seed out/nx769j/*/nx769j/seed;\
-        \ do\n  [ -d \"$D\" ] && cp -a \"$D\"/*.dbr \"$D\"/*.json prep/seed/ 2>/dev/null\
+      run: "set -euo pipefail\nmkdir -p prep/policies prep/seed\nfor D in policies\
+        \ device/scripts/policies; do\n  [ -d \"$D\" ] && cp -a \"$D\"/. prep/policies/\
+        \ 2>/dev/null || true\ndone\nfor D in seed out/nx769j/*/nx769j/seed; do\n\
+        \  [ -d \"$D\" ] && cp -a \"$D\"/*.dbr \"$D\"/*.json prep/seed/ 2>/dev/null\
         \ || true\ndone\ncp -a out/ipsw/24A446/kernelcache.decompressed prep/ 2>/dev/null\
-        \ || true\ndu -sh prep/* || true\nls -l prep/seed || true\n"
+        \ || true\ndu -sh prep/* || true; find prep -maxdepth 3 -type f | head -20\n"
     - name: Upload the prep artifacts
       uses: actions/upload-artifact@v4
       with:
