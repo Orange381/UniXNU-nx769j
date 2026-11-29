@@ -720,6 +720,13 @@ jobs:
           echo "profile: $P"
           python3 "$GITHUB_WORKSPACE/device/scripts/drop-fileset-reference.py" "$P"
 
+      - name: Drop reviewed prelink sites this port cannot satisfy
+        run: |
+          set -euo pipefail
+          for F in $(find "$GITHUB_WORKSPACE/UniXNU/kits/XnuPrelink/fixtures" -name 'fileset-24A446-*.json'); do
+            python3 "$GITHUB_WORKSPACE/device/scripts/drop-missing-prelink-sites.py" "$F"
+          done
+
       - name: Build the kernel
         run: |
           set -euo pipefail
