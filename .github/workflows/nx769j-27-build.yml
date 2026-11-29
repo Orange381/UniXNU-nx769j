@@ -729,6 +729,7 @@ jobs:
 
       - name: Build the kernel
         run: |
+          export XNU_KERNEL_CHAINED_FIXUPS=1
           set -euo pipefail
           set -x
           cd UniXNU
