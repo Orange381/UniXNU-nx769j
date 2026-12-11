@@ -2,9 +2,7 @@
 
 红魔 9 Pro（NX769J，SM8650，骁龙 8 Gen 3，Adreno 750）的 UniXNU 移植。
 
-这不是刷机包，也不是能日常用的系统。这是一份"我在这台机器上到底改了什么、为什么这么改"的现场记录：板级配置、内核补丁、驱动源码、CI 脚本，还有一份把每次 panic 都写下来的笔记。
-
-如果你也在拿骁龙 8 Gen 3 的手机折腾 iOS，希望这里的东西能让你少走几天弯路。
+仓库里是这台机器上真正跑过的东西：板级配置、内核补丁、驱动源码、CI 脚本，还有移植过程中每次 panic 的记录。
 
 ## 现在跑到哪一步
 
@@ -19,19 +17,16 @@
 
 还没解决的：
 
-- **GPU 画不出来**。内核侧 `publish` 返回 0、accelerator 注册成功，但没有任何进程连上来（`clients opened` 恒为 0）。插件在 payload 里，挂载路径还在查。
+- **GPU 还差最后一跳**。内核侧 `publish` 返回 0、accelerator 注册成功，`backboardd` 也确实来开设备了，但在 `connection->mount()` 被拒，Metal 退回软渲染。寄存器读数在 [docs/GPU-STATUS.md](docs/GPU-STATUS.md)。
 - **Data 卷不稳**。macOS runner 生成的 100 GiB APFS 种子会卡开机 logo（没有 panic，一直在重试）；1 GiB HFS+ 能进桌面但装不了东西。下一步照小米 14 那个仓库改 32 GiB HFSX。
 - **电源键、音量键、电池**。都挂在 PMIC 上，目前只能插着线用。
 - **Wi-Fi、蓝牙、音频**。没开始。
-
-要提醒的是：这台机器上没有"刷坏了再刷回去"这种轻松选项（原因见下一节），所以下面的每一步都是真机反复刷出来的。
+- **启动时刷屏**。CommCenter、gpsd、watchdog、mobileactivation 一直报 `Too many corpses`，是 launchd 的问题，和 GPU 无关，但会让屏幕没法看。
 
 ## 这台机器的前提
 
-- **Bootloader 必须真解锁**。红魔的 `ro.boot.flash.locked` 是给银行 App 看的假状态，真正的解锁位在 `devinfo` 分区（`/dev/block/sde62`）前 16 字节里，形如 `ANDROID-BOOT!` 开头的一段。
-- **fastboot 是阉割的**：`getvar` 能读，`flash` / `boot` / `set-active` 一律返回 `unknown command`。刷机只有一条路，**9008 + fh_loader**。
-- **会变砖，但能救**。我刷错过一次（动了 `boot_b`），最后靠 firehose 把 PrimaryGPT 写回去救活。救砖步骤在 [docs/porting-notes.md](docs/porting-notes.md) 末尾。
-- **别碰 userdata**。这台机器的数据还在用，所有操作只动 `boot_b` / `vendor_boot_b` / `vbmeta_b`。
+- **fastboot 是阉割的**：`getvar` 能读，`flash` / `boot` / `set-active` 一律返回 `unknown command`。刷机只有 **9008 + fh_loader** 这条路。
+- **9008 能救回来**。我自己刷错过一次（动了 `boot_b`），后来用 firehose 把 PrimaryGPT 写回去救活。过程记在 [docs/porting-notes.md](docs/porting-notes.md) 末尾。
 
 ## 仓库结构
 
@@ -53,7 +48,7 @@ porting/ci/           GitHub Actions workflow 源码
 docs/                 给外人看的文档
 ```
 
-`package/` 下的驱动是**编进内核**的，不是 kext。改完必须重编内核，`--skip-kernel` 会骗你。
+`package/` 下的驱动编进内核本身，不是 kext。改完要重编内核；只跑 `--skip-kernel` 不会重新链接。
 
 ## 构建
 
@@ -118,7 +113,7 @@ fh_loader.exe --port=\\.\COM7 --memoryname=ufs --noprompt --power=reset,1
 | `vendor_boot_b` | 632474 | 24576 |
 | `vbmeta_b` | 487438 | 16 |
 
-**不要往 A 槽（`boot_a`）写**，那是原厂留着救命的。也不要碰 `userdata`。
+写的是 B 槽，A 槽保持原厂。userdata 不在上面这三条里；想进桌面才需要准备 iOS 的数据卷，那一步会覆盖 userdata，值不值得看你自己的机器。
 
 进 9008：长按电源 12 秒关机 → 拔线 → 两只手同时按住音量上+下再插线。设备管理器出现 `Qualcomm HS-USB QDLoader 9008 (COM7)` 就是进去了。
 
@@ -169,3 +164,4 @@ fh_loader.exe --port=\\.\COM7 --memoryname=ufs --noprompt --power=reset,1
 BSD-2-Clause-Patent，见 `LICENSE`。
 
 `third_party/` 和 `package/` 里有些文件带自己的许可证头（AdrenoMetal、metal2vulkan、Mesa 相关的部分是 LGPL/GPL 混合），保留原样，不做重新许可。
+
