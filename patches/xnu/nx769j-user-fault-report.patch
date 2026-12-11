@@ -1,0 +1,35 @@
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -689,6 +689,32 @@
+ 	/* Inherit the interrupt masks from previous context */
+ 	if (SPSR_INTERRUPTS_ENABLED(get_saved_state_cpsr(state))) {
+ 		ml_set_interrupts_enabled(TRUE);
++	}
++
++	if (is_user && class == ESR_EC_DABORT_EL0) {
++		/* NX769J: first data abort per process, printed after interrupts are
++		 * back on so the serial console stays legal.  Names the GPU client
++		 * that dies and the pc that faulted. */
++		extern void proc_selfname(char *, int);
++		extern int proc_selfpid(void);
++		static char nx_seen[8][24];
++		static int nx_seen_count;
++		char nx_name[24];
++		proc_selfname(nx_name, sizeof nx_name);
++		int nx_dup = 0;
++		for (int nx_i = 0; nx_i < nx_seen_count; nx_i++) {
++			if (!strncmp(nx_seen[nx_i], nx_name, sizeof nx_name)) {
++				nx_dup = 1;
++			}
++		}
++		if (!nx_dup && nx_seen_count < 8) {
++			strlcpy(nx_seen[nx_seen_count], nx_name, sizeof nx_name);
++			nx_seen_count++;
++			printf("NX769J fault %s[%d] esr 0x%x far 0x%llx pc 0x%llx lr 0x%llx\n",
++			    nx_name, proc_selfpid(), esr, (unsigned long long)far,
++			    (unsigned long long)get_saved_state_pc(state),
++			    (unsigned long long)get_saved_state_lr(state));
++		}
+ 	}
+ 
+ 	switch (class) {

@@ -1,0 +1,22 @@
+--- a/bsd/kern/code_signing/xnu.c	2026-11-22 20:16:24.976341381 +0800
++++ b/bsd/kern/code_signing/xnu.c	2026-11-22 20:16:25.003034580 +0800
+@@ -202,7 +202,18 @@
+ 		nonce_out);
+ 
+ 	if (ret != 0) {
+-		printf("unable to copy image4 nonce: %llu | %d\n", ndi, ret);
++		/*
++		 * niXNU: this platform has no PMAP_CS monitor, so no nonce seed ever
++		 * lands in the runtime. AppleImage4 asks for the boot nonce during kext
++		 * init and panics when the read fails ("failed to read boot nonce hash:
++		 * secure boot level = ..."), which stops the boot before the root
++		 * volume is even looked at. Answer with an all-zero nonce instead: the
++		 * value only ever guards a TSS personalization, which this port cannot
++		 * perform anyway.
++		 */
++		printf("niXNU: no image4 nonce domain %llu (%d); using a zero nonce\n", ndi, ret);
++		bzero(nonce_out, sizeof(*nonce_out));
++		return 0;
+ 	}
+ 
+ 	return ret;

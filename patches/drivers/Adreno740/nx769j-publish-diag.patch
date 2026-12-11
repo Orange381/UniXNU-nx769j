@@ -1,0 +1,42 @@
+NX769J: let the device report what the Metal discovery did.
+native_adreno_metal_diag already counts opens, MetalPluginName reads and the
+processes that started the plugin; the struct is private to this file, so add one
+accessor for package/gpu/GpuPublish.cpp's heartbeat. No behaviour change besides
+exposing the mount failures and the latest open types. Read without the lock: a
+torn row only skews a report.
+
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -1433,6 +1433,32 @@
+     if(closed)*closed=g.closed;
+     return g.opened;
+ }
++/* NX769J: what the discovery did, for the heartbeat line in GpuPublish.cpp. opens and closes are the accelerator's
++ * connections; name_reads counts the processes that read MetalPluginName (Metal's plugin discovery); mount_fail is
++ * native_adreno_mount_fail ([reason, IOReturn, queue base, failures]); open_types the types of the latest opens, newest
++ * first (0 when the log holds no such entry); busy and foreign are the refused and the non-plugin opens; starter is the
++ * first process that reached the plugin's initWithAcceleratorPort: marker. Read without the lock: a torn row only skews
++ * a report. */
++extern "C" uint32_t native_adreno_publish_discovery(uint32_t *closes, uint32_t *name_reads, uint32_t *property_reads,
++    uint32_t *mount_fail, uint32_t *open_types, uint32_t open_type_slots, uint32_t *busy, uint32_t *foreign,
++    char *starter, size_t starter_size)
++{
++    if(closes)*closes=g.closed;
++    if(name_reads)*name_reads=native_adreno_metal_diag.name_reads;
++    if(property_reads)*property_reads=native_adreno_metal_diag.property_reads;
++    if(mount_fail)for(unsigned i=0;i<4;i++)mount_fail[i]=native_adreno_mount_fail[i];
++    if(open_types) {
++        const uint32_t count=native_adreno_open_log_count;
++        for(uint32_t i=0;i<open_type_slots;i++)
++            open_types[i]=i<count?native_adreno_open_log[(count-1-i)&7].type:0;
++    }
++    if(busy)*busy=native_adreno_metal_diag.busy;
++    if(foreign)*foreign=native_adreno_metal_diag.foreign_opens;
++    if(starter && starter_size) {
++        strlcpy(starter,native_adreno_metal_diag.starter[0],starter_size);
++    }
++    return g.opened;
++}
+ extern "C" IOService *native_adreno_published_service()
+ {
+     return g.service;

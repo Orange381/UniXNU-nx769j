@@ -1,0 +1,49 @@
+--- a/osfmk/kern/processor.c
++++ b/osfmk/kern/processor.c
+@@ -649,12 +649,23 @@
+ }
+ 
+ void
+ processor_cpu_load_info(processor_t processor,
+     natural_t ticks[static CPU_STATE_MAX])
+ {
++	/* Processor identifiers are handed out by the machine layer, so a
++	 * platform can leave holes in processor_array and a caller can end up
++	 * holding PROCESSOR_NULL (SM8650 registers eight cores, not always under
++	 * identifiers 0..7). Report zero ticks instead of dereferencing it. */
++	if (processor == PROCESSOR_NULL) {
++		ticks[CPU_STATE_USER] = 0;
++		ticks[CPU_STATE_SYSTEM] = 0;
++		ticks[CPU_STATE_IDLE] = 0;
++		return;
++	}
++
+ 	struct recount_usage usage = { 0 };
+ 	uint64_t idle_time = 0;
+ 	recount_processor_usage(&processor->pr_recount, &usage, &idle_time);
+ 
+ 	ticks[CPU_STATE_USER] += (uint32_t)(usage.ru_user_time_mach /
+ 	    hz_tick_interval);
+--- a/osfmk/kern/recount.c
++++ b/osfmk/kern/recount.c
+@@ -969,12 +969,20 @@
+ }
+ 
+ void
+ recount_processor_usage(struct recount_processor *pr,
+     struct recount_usage *usage, uint64_t *idle_time_out)
+ {
++	/* pr comes from &processor->pr_recount, so a NULL processor turns into a
++	 * tiny bogus address here and faults on the first recount track. */
++	if (pr == NULL) {
++		*usage = (struct recount_usage){ 0 };
++		*idle_time_out = 0;
++		return;
++	}
++
+ 	recount_sum(&recount_processor_plan, &pr->rpr_active, usage);
+ 	_fix_time_precision(usage);
+ 
+ 	uint64_t idle_time = pr->rpr_idle_time_mach;
+ 	uint64_t idle_stamp = os_atomic_load_wide(&pr->rpr_state_last_abs_time,
+ 	    relaxed);

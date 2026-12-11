@@ -1,0 +1,95 @@
+diff --git a/bsd/kern/kern_descrip.c b/bsd/kern/kern_descrip.c
+--- a/bsd/kern/kern_descrip.c
++++ b/bsd/kern/kern_descrip.c
+@@ -4250,6 +4250,20 @@
+ 
+ 		VATTR_INIT(&va);
+ 		VATTR_WANTED(&va, va_dataprotect_class);
++		/* NX769J: protection classes only exist on APFS.  A filesystem
++		 * without them answers ENOTSUP, and NSFileManager's
++		 * createDirectoryAtURL:...class: turns that into a hard failure
++		 * ("Failed to create data directory ... Code=45").  Report the
++		 * default class instead of an error so the caller can proceed. */
++		{
++			const char *nx_fs = (vp->v_mount != NULL) ? vp->v_mount->mnt_vfsstat.f_fstypename : "";
++			if (strcmp (nx_fs, "apfs") != 0) {
++				*retval = 0;
++				vnode_put(vp);
++				error = 0;
++				break;
++			}
++		}
+ 		error = VNOP_GETATTR(vp, &va, &context);
+ 		if (!error) {
+ 			if (VATTR_IS_SUPPORTED(&va, va_dataprotect_class)) {
+@@ -4293,6 +4307,23 @@
+ 		VATTR_INIT(&va);
+ 		VATTR_SET(&va, va_dataprotect_class, tmp);
+ 
++		/* NX769J: same story for the setter: VNOP_SETATTR is called
++		 * directly here, so the vnode_setattr() guard never sees these
++		 * attributes.  Accept the request on filesystems that have no
++		 * protection classes and log it once. */
++		{
++			const char *nx_fs = (vp->v_mount != NULL) ? vp->v_mount->mnt_vfsstat.f_fstypename : "";
++			if (strcmp (nx_fs, "apfs") != 0) {
++				static int nx_pc_noted = 0;
++				if (nx_pc_noted++ == 0) {
++					printf ("NX769J: fcntl F_SETPROTECTIONCLASS accepted without APFS (\"%s\")\n", nx_fs);
++				}
++				vnode_put(vp);
++				error = 0;
++				break;
++			}
++		}
++
+ 		error = VNOP_SETATTR(vp, &va, ctx);
+ 
+ 		vnode_put(vp);
+
+diff --git a/bsd/vfs/kpi_vfs.c b/bsd/vfs/kpi_vfs.c
+--- a/bsd/vfs/kpi_vfs.c
++++ b/bsd/vfs/kpi_vfs.c
+@@ -3012,6 +3012,26 @@
+ 	active = vap->va_active & ~VNODE_ATTR_RDONLY;
+ #endif
+ 
++	/* NX769J: data protection classes are an APFS feature.  HFS+ answers
++	 * EOPNOTSUPP, which userland reports as
++	 *   "Failed to create data directory at <path>: Code=45"
++	 * and then spins, because installcoordinationd cannot finish the
++	 * container it is building.  A filesystem that cannot honour the
++	 * request is not made more correct by failing it, so drop the bits
++	 * before they reach a VFS that has no notion of protection classes. */
++	if (vap->va_active & (VNODE_ATTR_va_dataprotect_class | VNODE_ATTR_va_dataprotect_flags)) {
++		const char *nx_fs = (vp->v_mount != NULL) ? vp->v_mount->mnt_vfsstat.f_fstypename : "";
++		if (strcmp (nx_fs, "apfs") != 0) {
++			static int nx_dp_noted = 0;
++			VATTR_CLEAR_ACTIVE (vap, va_dataprotect_class);
++			VATTR_CLEAR_ACTIVE (vap, va_dataprotect_flags);
++			vap->va_dataprotect_class = 0;
++			vap->va_dataprotect_flags = 0;
++			if (nx_dp_noted++ == 0) {
++				printf ("NX769J: setattr data-protect stripped on \"%s\"\n", nx_fs);
++			}
++		}
++	}
+ 	error = VNOP_SETATTR(vp, vap, ctx);
+ 
+ 	if ((error == 0) && !VATTR_ALL_SUPPORTED(vap)) {
+
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -9787,6 +9787,11 @@
+ 	 * make the directory
+ 	 */
+ 	if ((error = vn_create(dvp, &vp, &nd, vap, 0, 0, NULL, ctx)) != 0) {
++		/* NX769J: a bare errno from userland ("Code=45") says nothing about
++		 * which path and which VFS produced it; print both. */
++		printf ("NX769J: mkdir %s -> %d (%s)\n",
++		    nd.ni_cnd.cn_pnbuf != NULL ? nd.ni_cnd.cn_pnbuf : "?",
++		    error, dvp->v_mount != NULL ? dvp->v_mount->mnt_vfsstat.f_fstypename : "?");
+ 		if (error == EKEEPLOOKING) {
+ 			nd.ni_vp = vp;
+ 			goto continue_lookup;

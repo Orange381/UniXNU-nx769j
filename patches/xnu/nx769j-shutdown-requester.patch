@@ -1,0 +1,37 @@
+--- a/bsd/kern/kern_shutdown.c
++++ b/bsd/kern/kern_shutdown.c
+@@ -61,7 +61,9 @@
+ #include <kern/host.h>                  /* for host_priv_self() */
+ #include <net/if_var.h>                 /* for if_down_all() */
+ #include <sys/buf_internal.h>           /* for count_busy_buffers() */
+-#include <sys/mount_internal.h>         /* for vfs_unmountall() */
++#include <sys/mount_internal.h>
++#include <kern/backtrace.h>
++#include <sys/proc_internal.h>         /* for vfs_unmountall() */
+ #include <mach/task.h>                  /* for task_suspend() */
+ #include <sys/sysproto.h>               /* abused for sync() */
+ #include <kern/clock.h>                 /* for delay_for_interval() */
+@@ -179,6 +181,23 @@
+ 	int hostboot_option = 0;
+ 	uint64_t startTime;
+ 
++	if (!(howto & RB_PANIC)) {
++		uintptr_t nxbt[16];
++		char nxbuf[160];
++		unsigned nxlen, nxi;
++		int nxoff = 0;
++		proc_t nxcp = current_proc();
++		nxbuf[0] = 0;
++		nxlen = backtrace(nxbt, 16, NULL, NULL);
++		for (nxi = 1; nxi < nxlen && nxoff < (int)sizeof(nxbuf) - 10; nxi++) {
++			nxoff += snprintf(nxbuf + nxoff, sizeof(nxbuf) - nxoff, "%06lx ",
++			    (unsigned long)(nxbt[nxi] & 0xffffffUL));
++		}
++		printf("NXSHDN howto=%x proc=%s msg=%s bt=%s\n", howto,
++		    (nxcp != PROC_NULL && nxcp->p_name[0]) ? nxcp->p_name : "?",
++		    message ? message : "(null)", nxbuf);
++		return EPERM;
++	}
+ 	if ((howto & (RB_PANIC | RB_QUICK)) == (RB_PANIC | RB_QUICK)) {
+ 		panic_kernel(howto, message);
+ 	}

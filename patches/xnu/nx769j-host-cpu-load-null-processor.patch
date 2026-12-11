@@ -1,0 +1,62 @@
+--- a/osfmk/kern/host.c
++++ b/osfmk/kern/host.c
+@@ -168,13 +168,18 @@
+ 	if (!ports) {
+ 		return KERN_RESOURCE_SHORTAGE;
+ 	}
+ 
+ 	for (unsigned int i = 0; i < count; i++) {
+ 		processor_t processor = processor_array[i];
+-		assert(processor != PROCESSOR_NULL);
++		if (processor == PROCESSOR_NULL) {
++			/* SM8650 has eight cores but processor_array is indexed by the
++			 * identifiers the machine layer hands out, so a slot can stay NULL. */
++			ports[i] = MACH_PORT_NULL;
++			continue;
++		}
+ 
+ 		/* do the conversion that Mig should handle */
+ 		ipc_port_t processor_port = convert_processor_to_port(processor);
+ 		ports[i] = processor_port;
+ 	}
+ 
+@@ -511,13 +516,16 @@
+ 		simple_lock(&processor_list_lock, LCK_GRP_NULL);
+ 
+ 		unsigned int pcount = processor_count;
+ 
+ 		for (unsigned int i = 0; i < pcount; i++) {
+ 			processor_t processor = processor_array[i];
+-			assert(processor != PROCESSOR_NULL);
++			if (processor == PROCESSOR_NULL) {
++			/* A missing processor counts as zero ticks. */
++			continue;
++		}
+ 			processor_cpu_load_info(processor, cpu_load_info->cpu_ticks);
+ 		}
+ 		simple_unlock(&processor_list_lock);
+ 
+ 		*count = HOST_CPU_LOAD_INFO_COUNT;
+ 
+@@ -1127,13 +1135,20 @@
+ 	}
+ 
+ 	info = (processor_info_t)addr;
+ 
+ 	for (unsigned int i = 0; i < pcount; i++) {
+ 		processor_t processor = processor_array[i];
+-		assert(processor != PROCESSOR_NULL);
++		if (processor == PROCESSOR_NULL) {
++			/* Publish an all-zero record rather than dereferencing a NULL
++			 * processor; the slot keeps its place so the array still covers
++			 * processor_count entries. */
++			bzero (info, icount * sizeof (natural_t));
++			info += icount;
++			continue;
++		}
+ 
+ 		unsigned int tcount = icount;
+ 
+ 		result = processor_info(processor, flavor, &thost, info, &tcount);
+ 		if (result != KERN_SUCCESS) {
+ 			kmem_free(ipc_kernel_map, addr, size);

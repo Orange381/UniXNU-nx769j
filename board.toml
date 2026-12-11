@@ -1,0 +1,352 @@
+# UniXNU board description for the nubia RedMagic 9 series (NX769J, SM8650).
+#
+# NX769J covers RedMagic 9 Pro / 9 Pro+ and RedMagic 9S Pro / 9S Pro+, the ZTE
+# nubia gaming phones built on Qualcomm "pineapple" (Snapdragon 8 Gen 3).
+#
+# Hardware values are taken from public NX769J sources and from the mainline
+# SM8650 SoC description. See porting.toml for the source of each value and for
+# the inputs that still require a measurement on the device.
+#
+#   SoC register map and CPU topology : u-boot/u-boot dts/upstream/src/arm64/qcom/sm8650.dtsi
+#   Board identity and boot format    : Klozz/nubia_nx769j_dump, Ling0925/android_device_nubia_NX769J
+#   Touch and peripheral firmware     : DarkestSpawn/device_NX769J
+
+schema_version = 2
+
+[board]
+name = "nx769j"
+soc = "SM8650"
+# There is no UniXNU-sm8650-common yet. sm8550-common is pinned because its SoC
+# register map matches SM8650 for every resource this port uses: GIC distributor
+# 0x17100000 and redistributors 0x17180000, UFS host 0x1d84000/0x3000, UFS PHY
+# 0x1d80000/0x2000, GPU 0x3d00000, GMU 0x3d6a000 and GPU SMMU 0x3da0000. The CPU
+# compatible strings and the Adreno generation do differ and are overridden in
+# dts/nx769j.dts and configs/nx769j_defconfig.
+soc_source = "sm8550"
+# iOS 16.5 (build 20F66), Darwin 22.5.0, XNU 8796. The profile lives in this
+# repository at os-profiles/ios-16.5-20F66/ until it is contributed to
+# UniXNU/profiles/os/. This is a phone target: the ADT forges an iPhone X
+# identity, not the iPad identity the shipped UniXNU profile uses.
+os_profile = "ios-16.5-20F66"
+description = "nubia RedMagic 9 Pro / 9 Pro+ / 9S Pro / 9S Pro+ (NX769J)"
+kit = "nx769j"
+
+[components]
+# Arrays replace the inherited arrays from the ARM64, SoC and OS profiles, so
+# this list is the complete selection. Deliberately omitted:
+#   Adreno740, Sm8550Platform, AdrenoFirmware, AdrenoPM4, ArmSmmu4K - selecting
+#                them asks for the A740 component archives. The Adreno 750
+#                ("qcom,adreno-43051401", gen7_9_1) bring-up compiles the sources
+#                it needs straight from the catalog in scripts/build-nx769j-gpu.py;
+#                Linux runs A740 and A750 through the same GMU and HFI paths.
+#   AdrenoMetal  - the Metal frontend targets the iPadOS 17 GPU ABI; this board
+#                runs iOS 16.5.
+#   ShengHidInput, ShengNovatekTouch, QcomGeniSpi - the touch driver is for the
+#                Novatek NT36532E. NX769J uses a Goodix 9916R.
+#   Ath12kWifi   - declares os_abi "nw_abi platform interface", which does not
+#                match ipados-17.7.11-21H461.
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "SoftwareAES",
+  "XnuPrelink",
+  "DarwinBoot",
+  "ShengUfs",
+  "VirtioMmioBlock",
+  "VerifiedRoot",
+  "GopFramebuffer",
+  # No SEP and no AppleSEPKeyStore in the kernelcache: keybagd needs this stand-in (sheng-aks=1).
+  "AppleKeyStoreState",
+  # Holds the packed Data seed in RAM and publishes it as the /private/var volume.
+  "RamBlock",
+]
+
+[kernel]
+defconfig = "nx769j_defconfig"
+# Archive builders run in order before the kernel link. component:<ID> runs the
+# component's own build entry from the catalog.
+#
+# build-mockfs-fixture.py is back. The 16.5 profile left CONFIG_XNU_SOURCE_MOCKFS
+# unset, so the kernel never force-loaded the fixture and this list dropped the
+# stage. The 17.7.11 profile sets it (os:configs/ipados.config), so
+# build-xnu-4k-baseline.sh now requires build/mockfs-fixture/libmockfs_fixture.a
+# and aborts at "test -f $MOCKFS_ARCHIVE" without it. The two must move together.
+#
+# build-virtio-mmio-bindings.py is replaced by build-storage-bindings.py. The
+# former binds the block driver through build/storage-abi/interface-audit.json,
+# which audit-storage-interface.py derives from the iPadOS 17.7.11 kernelcache
+# and cross-checks against a live gdb observation of the IOBlockStorageDevice
+# metaclass -- neither of which an iOS 16.5 port has. The latter binds the same
+# 190 slots from scripts/prelink-storage-bindings.json, measured statically out
+# of the kernelcache by scripts/scan-prelink-storage.py, so it needs no device.
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "component:SoftwareAES",
+  "build-software-aes-bindings.py",
+  "build-libpthread-kernel.py",
+  "component:ShengUfs",
+  "build-verified-root.py",
+  "component:VirtioMmioBlock",
+  # The owner root and SystemOS mount call native_verified_block_* from the
+  # verified build of this driver; it asks NativeUfs whether a medium is an
+  # authenticated window. CONFIG_XNU_NATIVE_VIRTIO_BLOCK_ARCHIVE selects it.
+  "build-arm-driver.py VirtioMmioBlock --verified-root --verified-root-bundle",
+  "component:AppleKeyStoreState",
+  "component:RamBlock",
+  "build-nx769j-keystore.py",
+  # IOSurfaceRoot and AppleCLCD from package/display, in place of the kexts the OS profile leaves out.
+  "build-nx769j-display.py",
+  # HID event services and the Goodix touch driver (package/hid, package/touch), in place of IOHIDFamily.
+  "build-nx769j-input.py",
+  # Bring-up probes: the SMP heartbeat line (package/cpu).
+  "build-nx769j-probes.py",
+  # Adreno 750 bring-up (package/gpu, boot-arg nx769j-gpu=<mode>): SM8650 clocks and GDSC, GMU SMMU context, GMU cold
+  # start and HFI, GX power. Needs .cache/gpu-firmware and .cache/adreno-source (scripts/data/nx769j-adreno-inputs.json).
+  # DEFERRED (17.7.11 bring-up): needs .cache/gpu-firmware from the stock vendor partition, which
+  # cannot be read until the phone is attached. Re-enable once `collect-step1.ps1 -IncludeRawPartitions`
+  # has produced vendor_boot.img and the vendor partition is dumped. First boot renders on the CPU.
+  # "build-nx769j-gpu.py",
+  "build-mockfs-fixture.py",
+  "build-storage-bindings.py",
+]
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8550.config", "os:configs/ios.config"]
+# The rebased patch series lives in this repository and is applied on its own.
+# The shared arch, soc and os series still target xnu-10063.141.1, so
+# referencing them here would abort `unixnu status` with "patch missing" or fail
+# during patch application. patches/xnu/series holds the whole resolved order,
+# rebased onto xnu-8796 and verified to apply strictly in sequence, plus the two
+# prelink patches XnuPrelink ships only for xnu-10063.
+#
+# Switch back to
+#   ["arch:patches/xnu/series", "soc:patches/xnu/series",
+#    "os:patches/xnu/series", "device:patches/xnu/series"]
+# once the shared series are rebased, and delete the duplicated copies here.
+patch_series = ["device:patches/xnu/series"]
+
+# kernel.prelink is inherited from profiles/os/ipados-17.7.11-21H461/profile.toml:
+# tool, kernel path, kernelcache_sha256, slide, early_security_init and roots.
+# Only board-specific overrides belong here. Note that the caihong SM8650 port
+# reports "AMFI: No PMGR?" panics from early_security_init on a SoC without an
+# Apple PMGR block; see the packaging area of porting.toml before enabling it.
+
+# [ipsw] and [kernel.prelink] are inherited from the selected OS profile
+# (os-profiles/ios-16.5-20F66/profile.toml). Tables merge by key, so a board
+# that needs to override one field can declare just that field here.
+#
+# The restored image is an iOS 16.5 (20F66) iPhone X restore image. The ADT
+# forges that identity onto this board, so the IPSW model does not describe the
+# phone. Several fields in the profile are marked REQUIRED_IPSW: they are read
+# out of the restore image and cannot be filled without it. Keeping [ipsw] in
+# one place means those values are edited in one file, not two.
+
+[userdata]
+# Measured on the device with `sgdisk --print /dev/block/sda`; see
+# device-inputs.md. userdata is /dev/block/sda12 and ends on the last usable
+# sector, so it is the last occupied partition and no unixnu partition exists
+# yet. The GPT holds 32 entries and uses 12.
+#
+# Writing the OS windows into these extents overwrites Android's /data. To keep
+# the stock system bootable, carve a separate unixnu partition first; see
+# README.md and https://unixnu.com/porting/dual-system-partition.
+first_lba = 3302184
+# Re-read from the device with native-ufs-probe=10 and matched against the size
+# of /data. The earlier 124002298 described a different partition table.
+last_lba = 61521914
+lba_bytes = 4096
+windows = [
+  { name = "OS", component = "OS" },
+  { name = "SystemOS", component = "Cryptex1,SystemOS" },
+]
+
+# payload.adt.root_match_volume_uuid is read out of the OS window of the built
+# userdata image, which is where the APFS root volume actually lives. It is not
+# a value to guess: scripts/extract-root-volume-uuid.py reads it.
+
+[firmware]
+# The uefi-nx769j Mu-Silicium platform package. Modelled directly on
+# Platforms/ZTE/nx729jPkg in UniXNU/uefi-sheng, which is a complete, hardware-
+# verified platform package for a nubia RedMagic on the same SoC family; see
+# docs/UEFI-FIRMWARE.md for the derivation and for the values still open.
+#
+# The vendor directory is ZTE, not Nubia: nubia is ZTE's brand, and the sibling
+# RedMagic package lives at Platforms/ZTE/nx729jPkg. Keeping the same vendor
+# name means the Silicon and Silicium-ACPI package paths below work unchanged.
+config = "nx769j"
+dsc = "Platforms/ZTE/nx769jPkg/nx769j.dsc"
+fd = "Build/nx769jPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+# A preflight script checks the vendor inputs before EDK II runs, so a missing
+# or wrong firmware binary fails here instead of deep inside a C build.
+preflight = ["scripts/check-nx769j-firmware.py"]
+# Mu-Silicium submodules this board needs. Mu_Basecore is not listed: it is the
+# separate {edk2} checkout that ./unixnu fetch resolves, and firmware.py points
+# EDK_TOOLS_PATH at it rather than at the submodule.
+submodules = [
+  "Common/Mu",
+  "Common/Mu_OEM_Sample",
+  "Silicium-ACPI",
+  "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl",
+]
+# Applied to the shared edk2 tree for the build and reverted afterwards.
+patches = ["Resources/MuPatches/Gic-Spurious.patch"]
+# PACKAGES_PATH for the EDK II build. {tree}/package carries UniXNUPkg and
+# {tree}/drivers/DarwinBoot carries DarwinBootPkg, so the DSC can name
+# UniXNUPkg/Application/UniXNU/UniXNU.inf and DarwinBootPkg/Driver/DarwinBoot.inf
+# without those trees living in the Mu-Silicium checkout.
+packages = [
+  "{uefi}",
+  "{uefi}/Platforms/ZTE",
+  "{tree}/package",
+  "{tree}/drivers/DarwinBoot",
+  "{edk2}",
+  "{uefi}/Common/Mu",
+  "{uefi}/Common/Mu_OEM_Sample",
+  "{uefi}/Silicon/Qualcomm",
+  "{uefi}/Silicon/Silicium",
+  "{uefi}/Silicium-ACPI",
+  "{uefi}/Silicium-ACPI/Platforms/ZTE",
+  "{uefi}/Silicium-ACPI/Silicon/Qualcomm",
+]
+
+[firmware.defines]
+DEVICE_MODEL = "nx769j"
+# The four defines DeviceBuild.py would otherwise set. firmware.py drives EDK II
+# build directly and so bypasses Mu-Silicium's own build driver, which is where
+# these come from -- an undefined ENABLE_SECUREBOOT reaches
+# SiliciumPkg/Library/SecureBootHandlerLib as an empty token and fails the
+# preprocessor. Same set, same values as the sibling RedMagic port.
+ENABLE_SECUREBOOT = "1"
+MEMORY_PROTECTION = "TRUE"
+SHIP_MODE = "FALSE"
+BUILDID_STRING = "nx769j-research"
+# RAM.inc guards the whole ramdisk stack (UniXNURamDiskDxe, DiskIoDxe,
+# EnglishDxe, Fat) behind this define. Undefined, GenFds drops all four and
+# UEFI boots with no block device at all: BdsDxe reports "no boot entry found".
+WITH_PAYLOAD = "1"
+
+# The NX769J board configuration records BOARD_BOOTIMG_HEADER_VERSION := 4, but
+# that is the Android build system's setting for building a stock boot.img, not
+# what unixnu can pack and verify. scripts/unixnu/bootimg.py verify() unpacks
+# ten u32 words from offset 8 and compares header_version and pagesize at the
+# v0/v1/v2 offsets; a v4 header has those fields elsewhere, so the round-trip
+# check fails with "boot image header does not match the requested parameters".
+# The tool's own DEFAULTS use header_version 0.
+#
+# The sibling RedMagic port UniXNU-nx729j hit exactly this and fixed it the same
+# way, then fastboot-booted the image on hardware. If the NX769J ABL turns out
+# to reject a v0 image, the answer is to extend verify() for v4 rather than to
+# set the value here.
+[bootimg.image]
+base = 0x0
+pagesize = 4096
+header_version = 4
+# The Android 14 ABL is a version 4 boot chain, and a 0.0.0 os_version/os_patch_level
+# is rejected: bootimg.py verify() reads the v0 layout and a v4 image fails its own
+# self-check, so the values that were carried were never the ones packed.
+os_version = "16.0.0"
+os_patch_level = "2026-08"
+kernel_compression = "gzip"
+
+# The stock bootloader keeps the contiguous-splash region and expects it in the
+# boot image's device tree. Measured on the device from
+# /proc/device-tree/reserved-memory/splash_region; see device-inputs.md. The
+# node name and the cont_splash_region label follow the same convention as
+# UniXNU-sheng, and the region size 0x2b00000 matches sheng and shennong.
+[[bootimg.dtb_node]]
+path = "/reserved-memory/splash_region"
+props = [
+  { name = "label", type = "s", value = "cont_splash_region" },
+  { name = "reg", type = "x", value = ["0x0", "0xe3940000", "0x0", "0x2b00000"] },
+]
+
+[payload]
+volume = "NX769JESP"
+# DarwinBoot wants the collection format that scripts/bundle-ipsw-trust.py writes, not the raw
+# IM4P the IPSW ships: it reads a module count and offsets, rejects anything else as compromised
+# data. This bundle is the 16.5 static module (2759 entries) followed by the System one (61).
+trust_cache_sha256 = ["d29198a360894248df37b1aab9c470596903048c7333c732e7d7a7f251dbbd5c"]
+# 76 MiB from the GPU addon on (payload --gpu-addon, 12 MiB): the kernel (57 MiB) and the Data seed left 7 MiB of 64. The
+# ramdisk still fits the 96 MiB vendor_boot partition next to its header and DTB.
+size_mib = 76
+loader = "firmware"
+title = "UniXNU"
+# Handoff window passed to the ADT tool, not the installed DRAM size.
+dram_size = "0x80000000"
+# The text console shows panics now; the panic screen shares the padding after _start with the entry probes.
+panic_screen = false
+# Adds a Tools entry to the generated boot menu, which is where AdvancedLogDxe
+# publishes the firmware log as QR codes. See docs/UEFI-FIRMWARE.md.
+tools = true
+timeout = 3
+# serial=3 selects the Apple SoC UART, which this board does not expose: the kernel
+# spins in serial init and never reaches the MMU. Verbose stays on so the panic
+# screen and the entry-probe bars still report progress.
+# debug=0x8 sends kernel printf to the text console (patches/xnu/nx769j-verbose-text-console.patch).
+# The images that reach the iOS userland boot with
+#   -v debug=0x8 native-ufs-root=1 launchd_unsecure_cache=1 sheng-aks=1
+#   sheng-data-persist=2 sheng-data-reset=1 sheng-smp=1 armcpu-spi-ipi=1
+# sheng-smp=1 is what starts the seven secondary cores (drivers/ArmCpu); without
+# it every boot so far ran on cpu0 alone. armcpu-spi-ipi=1 is the IPI path sheng
+# uses under the same Gunyah hypervisor.
+# but payload.py refuses native-ufs-root=1 without sheng-pmgr=2, and this board
+# has no PMGR driver (AMFI's PMGR lookup is patched out instead). Until that
+# check knows about the board, build the payload with native-ufs-probe=10 and
+# replace the args line in the payload's unixnu.toml; docs/DEVICE-EVIDENCE.md
+# lists the images built that way.
+kernel_args = ["-v", "debug=0x8", "native-ufs-probe=10"]
+
+# --- iPhone 14 Pro identity (D73AP) ---
+# Values read out of Firmware/all_flash/DeviceTree.d73ap.im4p of the iPhone15,2
+# iOS 16.5 (20F66) restore image (48,294 bytes, sha256 080e49dfd4f9b83e...).
+# Apple's root compatible there is "D73AP", "iPhone15,2", "AppleARM"; XNU reads
+# the first entry as the hardware model, so only that one is prepended.
+[adt.root.string]
+model = "iPhone15,2"
+target-type = "D73"
+target-sub-type = "D73AP"
+compatible = "D73AP"
+[adt.product.string]
+product-name = "iPhone 14 Pro"
+product-description = "iPhone 14 Pro"
+artwork-device-idiom = "phone"
+artwork-display-gamut = "P3"
+wifi-chipset = "4387"
+baseband-chipset = "mav22"
+graphics-featureset-class = "APPLE8"
+graphics-featureset-fallbacks = "APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0"
+
+[adt.product.u32]
+artwork-device-subtype = 2556
+artwork-scale-factor = 3
+
+# MGGetProductType() looks this 20-byte id up in libMobileGestalt's product
+# table. It is the value from the real D73AP device tree (EDT record 0x35eac),
+# so userland sees an iPhone 14 Pro instead of the profile's iPhone X id.
+[adt.product.bytes]
+product-id = "d3b5ffca33e4604460655adfd77fdfa4757e7e93"
+
+[payload.adt]
+chip_id = "207"
+# 3 GiB, the iPhone X RAM size, out of the High RAM region of the firmware map.
+owned_memory_size = "0xC0000000"
+# The APFS volume UUID inside the OS window. The UFS block class publishes the
+# window, the partition scheme publishes the volume and XNU matches it. This one
+# is read out of the OS window's own volume superblock by
+# scripts/extract-root-volume-uuid.py; see device-inputs.md under "Root volume".
+# It is the volume UUID, not the container UUID -- the container's nx_uuid is
+# c155fa03-68f4-42b0-8117-1915b6aa8e4c and matches no mountable IOMedia.
+root_match_volume_uuid = "97A3EB1A-5218-4936-BC85-9574EC2C8CC9"
+cpu_regs = "0"
+psci_method = "smc"
+packed_data_ramdisk = true
+# This is a phone target, so the iPhone identity from the OS profile applies.
+# The iPadOS 17.7.11 profile sets ipad_identity because it forges an iPad; the
+# iOS 16.5 profile forges iPhone X (iPhone10,3 / D22AP) instead.
+ipad_identity = false
+unique_chip_id = "required"
+
+[device_tree]
+source = "device:dts/nx769j.dts"
+include_dirs = ["soc:dts"]

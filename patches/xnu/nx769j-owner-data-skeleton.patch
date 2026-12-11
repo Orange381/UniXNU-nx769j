@@ -1,0 +1,194 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7821,19 +7821,72 @@
+ /* NX769J: seed layout summary, quoted by later panics. */
+ char nx_owner_data_probe_text[192] = "owner-probe-unset";
+ 
++
++/* NX769J: give one Data directory the ownership a restored device carries. */
++static int
++nx_owner_set_stat(const char *path, mode_t mode, uid_t uid, gid_t gid, vfs_context_t ctx)
++{
++	vnode_t vp = NULLVP;
++	struct vnode_attr va;
++	int err = vnode_lookup(path, 0, &vp, ctx);
++
++	if (err) return err;
++	VATTR_INIT(&va);
++	VATTR_SET(&va, va_uid, uid);
++	VATTR_SET(&va, va_gid, gid);
++	VATTR_SET(&va, va_mode, mode);
++	err = vnode_setattr(vp, &va, ctx);
++	vnode_put(vp);
++	return err;
++}
++
++/* NX769J: mkdir -p one Data directory.  EEXIST is success: the mode and owner
++ * still get applied, so a partially built seed converges to the same tree. */
++static int
++nx_owner_make_dir(const char *path, mode_t mode, uid_t uid, gid_t gid, vfs_context_t ctx)
++{
++	struct nameidata nd;
++	struct vnode_attr va;
++	int err;
++
++	NDINIT(&nd, CREATE, OP_MKDIR, LOCKPARENT, UIO_SYSSPACE,
++	    (user_addr_t)(uintptr_t)path, ctx);
++	nd.ni_cnd.cn_flags |= WILLBEDIR;
++	err = namei(&nd);
++	if (err != 0) return err;
++	if (nd.ni_vp == NULL) {
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_type, VDIR);
++		VATTR_SET(&va, va_mode, mode);
++		err = vn_mkdir(nd.ni_dvp, &nd.ni_vp, &nd, &va, ctx);
++	}
++	if (nd.ni_vp != NULL) vnode_put(nd.ni_vp);
++	vnode_put(nd.ni_dvp);
++	nameidone(&nd);
++	if (err != 0 && err != EEXIST) return err;
++	return nx_owner_set_stat(path, mode, uid, gid, ctx);
++}
++
+ static int
+ native_owner_data_prepare(proc_t p, user_addr_t scratch)
+ {
+ 	uint64_t base = 0, size = 0;
+ 	dev_t device = NODEV;
+ 	int error = EINVAL;
++	int nx_seed_rc = 0, nx_mount_rc = 0;
+ 	vnode_t data_root = NULLVP;
+ 	char device_path[64] = "/dev/md0";
+ #if defined(XNU_NATIVE_RAM_BLOCK) && XNU_NATIVE_RAM_BLOCK
+ 	/* The typed provider supplies logical seed identity for both dense and
+ 	 * sparse media. A sparse disk has no contiguous logical-byte address. */
+-	if (!native_ram_block_volume_seed(XNU_OWNER_DATA_VOLUME_UUID, &device, device_path,
+-	    sizeof(device_path), &base, &size, native_owner_data_seed_sha256)) { error = ENOENT; goto done; }
++	nx_seed_rc = native_ram_block_volume_seed(XNU_OWNER_DATA_VOLUME_UUID, &device, device_path,
++	    sizeof(device_path), &base, &size, native_owner_data_seed_sha256) ? 0 : ENOENT;
++	if (nx_seed_rc) {
++		printf("NX769J: seed fail %d\n", nx_seed_rc);
++		error = nx_seed_rc;
++		goto done;
++	}
++	printf("NX769J: seed %d %s %llu\n", nx_seed_rc, device_path, (unsigned long long)size);
+ 	/* The typed provider's disk may be far larger than 2 GiB (a persistent Data disk keeps only its seed's nonzero pages). */
+ 	if (!size || size > UINT64_C(0x10000000000) || (size & 4095)) goto done;
+ #else
+@@ -7880,9 +7933,106 @@
+ 	    (error = copyout(payload, request.data, sizeof(payload)))) goto done;
+ 	native_owner_data_stage = 2;
+ 	error = mount(p, &request, &result);
+-	if (error) goto done;
++	nx_mount_rc = error;
++	if (error) {
++		printf("NX769J: mount fail %d result %d\n", error, result);
++		goto done;
++	}
+ 	native_owner_data_stage = 3;
+ 	{
++		/* NX769J: a bare seed carries no Data tree.  Build the skeleton an
++		 * installed device has before launchd starts; without this every
++		 * consumer below /private/var fails with ENOENT and the volume stays
++		 * empty forever.  Failures are counted, never fatal. */
++		static const char * const nx_data_dirs[] = {
++			"/private/var/db", "/private/var/db/launchd",
++			"/private/var/db/com.apple.launchd",
++			"/private/var/db/com.apple.xpc.launchd",
++			"/private/var/db/dslocal", "/private/var/db/timezone",
++			"/private/var/db/diagnostics", "/private/var/db/uuidtext",
++			"/private/var/keybags", "/private/var/keybags/backup",
++			"/private/var/logs", "/private/var/log",
++			"/private/var/log/com.apple.xpc.launchd",
++			"/private/var/mobile", "/private/var/mobile/Library",
++			"/private/var/mobile/Library/Caches",
++			"/private/var/mobile/Library/Preferences",
++			"/private/var/mobile/Documents", "/private/var/mobile/Media",
++			"/private/var/mobile/Containers", "/private/var/mobile/tmp",
++			"/private/var/mobile/Containers/Data",
++			"/private/var/mobile/Containers/Data/Application",
++			"/private/var/mobile/Containers/Data/PluginKitPlugin",
++			"/private/var/mobile/Containers/Shared",
++			"/private/var/mobile/Containers/Shared/AppGroup",
++			"/private/var/mobile/Containers/Bundle",
++			"/private/var/mobile/Containers/Bundle/Application",
++			"/private/var/containers", "/private/var/containers/Shared",
++			"/private/var/containers/Data", "/private/var/containers/Bundle",
++			"/private/var/preferences", "/private/var/root",
++			"/private/var/run", "/private/var/tmp", "/private/var/at",
++			"/private/var/spool", "/private/var/crash", "/private/var/crashes",
++			"/private/var/preboot", "/private/var/Library",
++			"/private/var/Library/Caches", "/private/var/Library/Preferences",
++			"/private/var/PersonaVolumes", "/private/var/backups",
++			"/private/var/.fseventsd", "/private/var/staged_system_apps",
++		};
++		static const struct {
++			const char *path;
++			mode_t mode;
++			uid_t uid;
++			gid_t gid;
++		} nx_data_stats[] = {
++			{ "/private/var", 0755, 0, 0 },
++			{ "/private/var/tmp", 01777, 0, 0 },
++			{ "/private/var/root", 0700, 0, 0 },
++			{ "/private/var/keybags", 0700, 0, 0 },
++			{ "/private/var/keybags/backup", 0700, 0, 0 },
++			{ "/private/var/db", 0755, 0, 0 },
++			{ "/private/var/db/com.apple.launchd", 0700, 0, 0 },
++			{ "/private/var/db/com.apple.xpc.launchd", 0700, 0, 0 },
++			{ "/private/var/mobile", 0755, 501, 501 },
++			{ "/private/var/mobile/Library", 0755, 501, 501 },
++			{ "/private/var/mobile/Library/Caches", 0755, 501, 501 },
++			{ "/private/var/mobile/Library/Preferences", 0755, 501, 501 },
++			{ "/private/var/mobile/Documents", 0755, 501, 501 },
++			{ "/private/var/mobile/Media", 0755, 501, 501 },
++			{ "/private/var/mobile/tmp", 0700, 501, 501 },
++			{ "/private/var/mobile/Containers", 0755, 501, 501 },
++			{ "/private/var/mobile/Containers/Data", 0755, 501, 501 },
++			{ "/private/var/mobile/Containers/Data/Application", 0755, 501, 501 },
++			{ "/private/var/mobile/Containers/Data/PluginKitPlugin", 0755, 501, 501 },
++			{ "/private/var/mobile/Containers/Shared", 0755, 501, 501 },
++			{ "/private/var/mobile/Containers/Shared/AppGroup", 0755, 501, 501 },
++			{ "/private/var/mobile/Containers/Bundle", 0755, 501, 501 },
++			{ "/private/var/mobile/Containers/Bundle/Application", 0755, 501, 501 },
++			{ "/private/var/containers", 0755, 0, 0 },
++			{ "/private/var/containers/Shared", 0755, 0, 0 },
++			{ "/private/var/containers/Data", 0755, 0, 0 },
++			{ "/private/var/containers/Bundle", 0755, 0, 0 },
++		};
++		vfs_context_t nx_sctx = vfs_context_current();
++		int nx_ok = 0, nx_fail = 0, nx_first = 0;
++		for (unsigned nx_si = 0; nx_si < sizeof (nx_data_dirs) / sizeof (nx_data_dirs[0]); nx_si++) {
++			int nx_e = nx_owner_make_dir(nx_data_dirs[nx_si], 0755, 0, 0, nx_sctx);
++			if (nx_e) {
++				if (!nx_first) nx_first = nx_e;
++				nx_fail++;
++			} else {
++				nx_ok++;
++			}
++		}
++		for (unsigned nx_si = 0; nx_si < sizeof (nx_data_stats) / sizeof (nx_data_stats[0]); nx_si++) {
++			int nx_e = nx_owner_set_stat(nx_data_stats[nx_si].path, nx_data_stats[nx_si].mode,
++			    nx_data_stats[nx_si].uid, nx_data_stats[nx_si].gid, nx_sctx);
++			if (nx_e) {
++				if (!nx_first) nx_first = nx_e;
++				nx_fail++;
++			} else {
++				nx_ok++;
++			}
++		}
++		printf("NX769J: skeleton ok %d fail %d first_err %d\n", nx_ok, nx_fail, nx_first);
++	}
++	{
+ 		/* NX769J: the Data seed ships no /var/db/timezone, and neither tzinit nor
+ 		 * launchd creates that mount point: on a restored device the installer
+ 		 * does. /usr/share/zoneinfo is a symlink into it, so without the
+@@ -7959,6 +8109,8 @@
+ 	native_owner_data_readonly = (vfs_flags(data_mount) & MNT_RDONLY) != 0;
+ 	if (actual != device || (vfs_flags(data_mount) & MNT_RDONLY) ||
+ 	    strcmp(vfs_statfs(data_mount)->f_fstypename, nx_use_hfs ? "hfs" : "apfs")) error = EINVAL;
++	printf("NX769J: seed %d mount %d fstype %s\n", nx_seed_rc, nx_mount_rc,
++	    vfs_statfs(data_mount)->f_fstypename);
+ 	if (!error) native_owner_data_stage = 4;
+ 	if (!error) native_gpu_addon_prepare(p, scratch);
+ 	if (!error) native_staged_apps_prepare(p, scratch, data_mount);

@@ -1,0 +1,48 @@
+NX769J: create /private/var/db/timezone on the Data volume before launchd.
+The seed Data volume has /private/var/db (the kernel probe reports db=0) but
+not db/timezone, which the installer normally creates. /usr/share/zoneinfo
+is a symlink into that directory, so tzinit cannot initialise the timezone
+and exits 2; launchd then traps on the failed boot task. The directory is
+empty on a fresh restore too, so creating it here matches the restored
+layout instead of inventing one.
+
+--- a/bsd/kern/kern_exec.c	2026-11-24 19:18:30.222954496 +0800
++++ b/bsd/kern/kern_exec.c	2026-11-24 19:18:30.332956637 +0800
+@@ -7859,6 +7859,37 @@
+ 	if (error) goto done;
+ 	native_owner_data_stage = 3;
+ 	{
++		/* NX769J: the Data seed ships no /var/db/timezone, and neither tzinit nor
++		 * launchd creates that mount point: on a restored device the installer
++		 * does. /usr/share/zoneinfo is a symlink into it, so without the
++		 * directory tzinit exits 2 and launchd then traps on the failed boot
++		 * task. Create the empty directory here, where the volume is known to be
++		 * mounted writable and before launchd starts. */
++		struct nameidata nx_nd;
++		struct vnode_attr nx_va;
++		vfs_context_t nx_ctx = vfs_context_current ();
++		VATTR_INIT (&nx_va);
++		VATTR_SET (&nx_va, va_type, VDIR);
++		VATTR_SET (&nx_va, va_mode, 0755);
++		NDINIT (&nx_nd, CREATE, OP_MKDIR, LOCKPARENT, UIO_SYSSPACE,
++		    (user_addr_t)(uintptr_t)"/private/var/db/timezone", nx_ctx);
++		nx_nd.ni_cnd.cn_flags |= WILLBEDIR;
++		int nx_mkerr = namei (&nx_nd);
++		if (nx_mkerr == 0) {
++			if (nx_nd.ni_vp == NULL) {
++				nx_mkerr = vn_mkdir (nx_nd.ni_dvp, &nx_nd.ni_vp, &nx_nd, &nx_va, nx_ctx);
++			} else {
++				nx_mkerr = EEXIST;
++			}
++			if (nx_nd.ni_vp != NULL) {
++				vnode_put (nx_nd.ni_vp);
++			}
++			vnode_put (nx_nd.ni_dvp);
++			nameidone (&nx_nd);
++		}
++		printf ("NX769J: precreate /private/var/db/timezone -> %d\n", nx_mkerr);
++	}
++	{
+ 		/* NX769J: summarise what the seed published, so a later panic can
+ 		 * carry the answer to the screen instead of a scrolled-off log. */
+ 		const char *nx_sum[] = { "/private/var/db", "/private/var/db/timezone",

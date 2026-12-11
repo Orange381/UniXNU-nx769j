@@ -1,0 +1,28 @@
+NX769J: demote launchd boot-task failures from userspace panic to a log line.
+launchd reports a failed boot task through reboot(RB_PANIC), and the first
+boot task that cannot succeed on this board is tzinit, which exits 2 because
+the seed Data volume carries no timezone dataset. Panicking hides every
+later stage of the boot, so report and keep going instead.
+
+--- a/bsd/kern/kern_shutdown.c	2026-11-24 19:03:10.756742355 +0800
++++ b/bsd/kern/kern_shutdown.c	2026-11-24 19:03:10.843070606 +0800
+@@ -198,6 +198,19 @@
+ 		    message ? message : "(null)", nxbuf);
+ 		return EPERM;
+ 	}
++
++	/*
++	 * NX769J: launchd's boot-task watchdog turns a failed boot task into a
++	 * userspace panic through reboot(RB_PANIC), and tzinit is the first task
++	 * that cannot succeed here: the seed Data volume ships no timezone
++	 * dataset, so tzinit exits 2 on every boot. Reporting the failure instead
++	 * of panicking lets the rest of the boot sequence run and keeps the next
++	 * real failure visible.
++	 */
++	if (message != NULL && !strncmp(message, "boot task failure", sizeof("boot task failure") - 1)) {
++		printf("NX769J: %s; not fatal on this board\n", message);
++		return EPERM;
++	}
+ 	if ((howto & (RB_PANIC | RB_QUICK)) == (RB_PANIC | RB_QUICK)) {
+ 		panic_kernel(howto, message);
+ 	}
