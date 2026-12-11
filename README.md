@@ -9,7 +9,7 @@
 真机上验过的：
 
 - 冷启动进 **iOS 16.5（20F66）桌面**，SpringBoard 能起，设置、照片、计算器点得开。
-- **原分辨率铺满**：1116×2480，1:1 像素，不缩放不留黑边，触控、返回手势、应用切换都正常。
+- **满屏**：面板 1116×2480，逻辑画布按 14 Pro 的 1179×2556 走，整体缩到面板上（约 2.4%，左右各裁 17 列），触控、返回手势、应用切换都正常。
 - **骗系统说是 iPhone 14 Pro**：设置里显示 14 Pro，`MGGetProductType()` 拿到的是 D73AP 那个真实 product-id。顺手把"关于本机"打不开也一起治好了。
 - **八核 + DVFS**：大小核分组、频率档位、TSENS 结温都有。
 - **Adreno 750 的 GMU 起来了**：SMMU 上下文、GPU 时钟树、GMU 冷启动加 HFI 握手、GX 上电、CP_INIT、zap 加载，十级阶梯一级一级打过去，每级寄存器读数都留在笔记里。
@@ -21,7 +21,16 @@
 - **Data 卷不太稳**。macOS runner 生成的 100 GiB APFS 种子会卡开机 logo，没 panic，就一直重试；1 GiB HFS+ 能进桌面，但装不了东西。下一步打算照小米 14 那个仓库改成 32 GiB HFSX。
 - **电源键、音量键、电池**都挂在 PMIC 上，现在只能插着线用。
 - **Wi-Fi、蓝牙、音频**还没动。
-- **开机刷屏**。CommCenter、gpsd、watchdog、mobileactivation 一直在喊 `Too many corpses`，launchd 的毛病，跟 GPU 没关系，但屏幕基本没法看。
+- **开机刷屏**。CommCenter、gpsd、watchdog、mobileactivation 一直喊 `Too many corpses`。11-25 那版内核里有写 `disabled.plist` 的代码，后来补丁被冲掉了；2026-12-11 已经从归档内核里把那段恢复出来编进内核，还没上机验证。
+
+## 直接下载
+
+不想自己编的话，Release 里放了**最后一次上机确认能进桌面的那一对**（2026-12-09 刷入验证）：
+
+- [ios16.5-gpu-bringup](https://github.com/Orange381/UniXNU-nx769j/releases/tag/ios16.5-gpu-bringup)
+- `boot.img` sha256 `2ab2a4f9c623941df4da67eb13f0cb17373ce2fb2cfd478bb9fa3bb7a4e63b6a`
+- `vendor_boot.img` sha256 `14ad4b07d9aa27aa0d7b06e5bc55babc484d05b4cfa4d1e37b384f31c584f9ea`
+- 同一页有 `vbmeta_disabled.img`、`write_boot_b.xml`、这份说明和 GPU 进度
 
 ## 这机器有点特殊
 
