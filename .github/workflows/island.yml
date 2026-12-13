@@ -38,7 +38,7 @@ jobs:
             -target arm64e-apple-ios16.5 \
             -isysroot "$SDK" \
             -dynamiclib -fobjc-arc -O2 \
-            -framework UIKit -framework Foundation -framework QuartzCore \
+            -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics \
             island.m -o libisland.dylib
           codesign -f -s - libisland.dylib
           codesign -dvvv libisland.dylib 2>&1 | tee codesign.txt
