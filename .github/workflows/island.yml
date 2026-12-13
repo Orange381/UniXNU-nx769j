@@ -1,0 +1,59 @@
+# Build the NX769J dynamic island dylib on a GitHub-hosted macOS runner.
+# The kernel loads it into SpringBoard with the nx769j-dyldinject boot argument.
+name: island
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'island/island.m'
+      - '.github/workflows/island.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  island:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Show the run environment
+        run: |
+          sw_vers
+          xcodebuild -version || true
+          xcrun --sdk iphoneos --show-sdk-path || true
+
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+          persist-credentials: false
+
+      - name: Build libisland.dylib
+        run: |
+          set -euxo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          cd device/island
+          xcrun --sdk iphoneos clang \
+            -target arm64e-apple-ios16.5 \
+            -isysroot "$SDK" \
+            -dynamiclib -fobjc-arc -O2 \
+            -framework UIKit -framework Foundation -framework QuartzCore \
+            island.m -o libisland.dylib
+          codesign -f -s - libisland.dylib
+          codesign -dvvv libisland.dylib 2>&1 | tee codesign.txt
+          CDHASH=$(awk -F= '/^CDHash=/{print $2}' codesign.txt | head -1)
+          test -n "$CDHASH"
+          printf '{"libisland.dylib":"%s"}\n' "$CDHASH" > cdhashes.json
+          cat cdhashes.json
+          ls -l libisland.dylib
+
+      - name: Upload the dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: nx769j-island
+          if-no-files-found: error
+          path: |
+            device/island/libisland.dylib
+            device/island/cdhashes.json
+            device/island/codesign.txt
