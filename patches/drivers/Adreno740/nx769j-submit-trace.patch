@@ -45,6 +45,6 @@ Trace NX769J client submissions: print the failure point and IOReturn so a Turni
      const IOReturn status=submit_->submit(vm_,buffers,request->buffer_count,
          queue_base_+request->queue,&fence,clock);
 +    nx769j_submit_trace(status?"ring submit failed":"ring submit ok",status,request->buffer_count,fence);
-     if(status)return status;
-     reply->fence=fence;
-     return kIOReturnSuccess;
+     /* The heartbeat reads these: whether the client's submissions land, and the last word the
+      * kernel had for one that did not. */
+     native_adreno_client_submit_last=status;

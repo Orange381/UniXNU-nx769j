@@ -2,7 +2,7 @@ diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
 index adfb3d1..b1a5949 100644
 --- a/iokit/Kernel/IOUserClient.cpp
 +++ b/iokit/Kernel/IOUserClient.cpp
-@@ -4221,6 +4221,36 @@ is_io_service_set_authorization_id(
+@@ -4221,6 +4221,41 @@ is_io_service_set_authorization_id(
  }
  
  /* Routine io_service_open_ndr */
@@ -19,6 +19,11 @@ index adfb3d1..b1a5949 100644
 +	char name[17] = {};
 +	if (!list) {
 +		return false;
++	}
++	/* A list of "*" grants every process: the render server's own children carry no
++	 * fixed set of names, so the driver names none of them one by one. */
++	if (list->getCStringNoCopy()[0] == '*' && list->getCStringNoCopy()[1] == 0) {
++		return true;
 +	}
 +	proc_selfname(name, sizeof(name));
 +	for (const char * at = list->getCStringNoCopy(); *at;) {

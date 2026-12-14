@@ -1,0 +1,44 @@
+diff --git a/osfmk/kern/printf.c b/osfmk/kern/printf.c
+index e44008f..7a1d79f 100644
+--- a/osfmk/kern/printf.c
++++ b/osfmk/kern/printf.c
+@@ -864,11 +864,39 @@ cons_putc_locked(char c)
+ 	}
+ }
+ 
++/* A disk that keeps failing a read repeats one error line at console rate and hides every
++ * other line. The two formats below are the buffer cache's read path; how many times it
++ * failed is not the diagnosis, so the console shows the first few and drops the rest. The
++ * lines still reach the system log. */
++static bool
++nx_noise_text(const char *text, const char *needle)
++{
++	size_t length = 0;
++	while (needle[length]) {
++		++length;
++	}
++	for (const char *at = text; *at; ++at) {
++		size_t i = 0;
++		while (i < length && at[i] == needle[i]) {
++			++i;
++		}
++		if (i == length) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ __printflike(1, 0)
+ static int
+ vprintf_internal(const char *fmt, va_list ap_in, void *caller)
+ {
+ 	if (fmt) {
++		static unsigned nx_disk_noise;
++		if ((nx_noise_text(fmt, "reading blknum") || nx_noise_text(fmt, "bytes from LBA"))
++		    && __atomic_fetch_add(&nx_disk_noise, 1, __ATOMIC_RELAXED) >= 24) {
++			return 0;
++		}
+ 		struct console_printbuf_state info_data;
+ 
+ 		va_list ap;

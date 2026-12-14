@@ -105,6 +105,52 @@ def main():
         files.append(('bin/vktest', 0o755, executables[2]))
     if executables[3].is_file():
         files.append(('bin/mtltest', 0o755, executables[3]))
+
+    # The dynamic island dylib rides along with the GPU user space: the kernel's
+    # nx769j-island hook loads it into SpringBoard at exec time, so it has to be
+    # on the trust cache just like the plugin binaries.
+    island = OUT / 'libisland.dylib'
+    if island.is_file():
+        files.append(('lib/libisland.dylib', 0o755, island))
+
+    # A launchd job that runs the Vulkan self-test once at boot with its output on the console: the GPU handoff and rendering can then
+    # be judged without a working UI. It is installed beside the plugin and mounted over /System/Library/LaunchDaemons with it.
+    gputest = OUT / 'org.unixnu.gputest.plist'
+    gputest.write_text("""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>org.unixnu.gputest</string>
+<key>ProgramArguments</key><array><string>/private/var/ngpu/bin/vktest</string></array>
+<key>RunAtLoad</key><true/>
+<key>StandardOutPath</key><string>/dev/console</string>
+<key>StandardErrorPath</key><string>/dev/console</string>
+</dict></plist>
+""")
+    if (OUT / 'vktest').is_file():
+        files.append(('daemons/org.unixnu.gputest.plist', 0o644, gputest))
+
+    # A second job that only lists directories: if its output appears on the console, launchd does load the jobs this mount puts in
+    # /System/Library/LaunchDaemons, and the GPU test job's silence is its own problem (exec, trust cache) rather than launchd's.
+    probe = OUT / 'org.unixnu.probe.plist'
+    probe.write_text("""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>org.unixnu.probe</string>
+<key>ProgramArguments</key><array>
+<string>/bin/ls</string><string>-laG</string>
+<string>/private/var/ngpu</string><string>/private/var/ngpu/bin</string>
+<string>/private/var/ngpu/addons</string><string>/System/Library/LaunchDaemons</string>
+</array>
+<key>EnvironmentVariables</key><dict>
+<key>LSCOLORS</key><string>exfxcxdxbxegedabagacad</string>
+<key>CLICOLOR</key><string>1</string>
+</dict>
+<key>RunAtLoad</key><true/>
+<key>StandardOutPath</key><string>/dev/console</string>
+<key>StandardErrorPath</key><string>/dev/console</string>
+</dict></plist>
+""")
+    files.append(('daemons/org.unixnu.probe.plist', 0o644, probe))
     seen, ordered = set(), []
     for name in (part.strip() for part in clients.split(',')):
         if not name or '/' in name or '\\' in name or name.endswith('.bundle'):
@@ -117,12 +163,27 @@ def main():
     if not clients:
         sys.exit('--clients resolved to an empty allowlist')
     executables = [path for path in executables if path.is_file()]
+    if island.is_file():
+        executables.append(island)
     body = b''
     for name, mode, path in files:
         data = path.read_bytes()
         encoded = name.encode() + b'\0'
         packed = zlib.compress(data, 9)
         body += struct.pack('<IIQQ', len(encoded), mode, len(data), len(packed)) + pad(encoded) + pad(packed)
+    # The daemons this port cannot drive yet: no baseband at all (the X75 is an external modem with no driver), no Wi-Fi or
+    # Bluetooth firmware, and the ScreenTime stack needs services that are not here. launchd reads this list once at startup,
+    # so they are never spawned instead of crash-looping into its corpse limit.
+    dead = ('com.apple.CommCenter', 'com.apple.CommCenterMobileHelper', 'com.apple.CommCenterRootHelper',
+            'com.apple.ScreenTimeAgent', 'com.apple.gpsd', 'com.apple.sharingd', 'com.apple.rapportd',
+            'com.apple.nfcd', 'com.apple.wifid', 'com.apple.bluetoothd', 'com.apple.coreduetd', 'com.apple.healthd',
+            'com.apple.biometrickitd', 'com.apple.CKContainerAgent', 'com.apple.sntpd', 'com.apple.webinspectord',
+            'com.apple.accessoryd', 'com.apple.nearbyd', 'com.apple.dietapplecamerad')
+    disabled = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+                '<plist version="1.0"><dict>\n' +
+                ''.join('<key>%s</key><true/>\n' % name for name in dead) +
+                '</dict></plist>\n').encode()
     listed = ('addons/NativeAdrenoMetal.clients', 0o644, (clients.replace(',', '\n') + '\n').encode())
     encoded = listed[0].encode() + b'\0'
     packed = zlib.compress(listed[2], 9)
@@ -147,17 +208,24 @@ def main():
         'com.apple.rapportd,com.apple.sharingd,com.apple.nfcd,'
         'com.apple.biometrickitd,com.apple.CKContainerAgent').split(',')
     for nx_name in [n.strip() for n in nx_dead if n.strip()]:
+        # A neutral job: launchd still loads it (so nothing else waiting on the label fails), but there is no RunAtLoad
+        # and no MachServices entry to trigger it, so the daemon never starts. Disabled is kept for the builds where the
+        # launchd database is writable.
         nx_body = ('<?xml version="1.0" encoding="UTF-8"?>\n'
                    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
                    '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
                    '<plist version="1.0"><dict>'
                    f'<key>Label</key><string>{nx_name}</string>'
+                   '<key>ProgramArguments</key><array><string>/usr/bin/true</string></array>'
+                   '<key>RunAtLoad</key><false/>'
+                   '<key>KeepAlive</key><false/>'
                    '<key>Disabled</key><true/></dict></plist>\n').encode()
-        nx_path = ('daemons/' + nx_name + '.plist').encode() + b'\0'
-        nx_packed = zlib.compress(nx_body, 9)
-        body += struct.pack('<IIQQ', len(nx_path), 0o644, len(nx_body), len(nx_packed))
-        body += pad(nx_path) + pad(nx_packed)
-        count = count + 1
+        for nx_prefix in ('daemons/', 'agents/'):
+            nx_path = (nx_prefix + nx_name + '.plist').encode() + b'\0'
+            nx_packed = zlib.compress(nx_body, 9)
+            body += struct.pack('<IIQQ', len(nx_path), 0o644, len(nx_body), len(nx_packed))
+            body += pad(nx_path) + pad(nx_packed)
+            count = count + 1
     Path(addon_out).write_bytes(b'NGPUADD2' + struct.pack('<IIQ', count, 0, 24 + len(body)) + body)
 
     data = trust_in.read_bytes()

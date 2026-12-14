@@ -1,0 +1,188 @@
+--- a/bsd/sys/imgact.h
++++ b/bsd/sys/imgact.h
+@@ -153,6 +153,8 @@
+ #define IMGPF_PLUGIN_HOST_DISABLE_A_KEYS  0x00002000     /* process hosts plugins, disable ptr auth A keys */
+ #define IMGPF_HW_TPRO           0x00004000      /* HW support for read-only/read-write trusted paths  */
+ #define IMGPF_NX769J_EXECSWAP   0x00010000      /* NX769J: a test binary below /private/var/ngpu/bin/ (nx769j-execswap) */
++
++#define IMGPF_NX769J_DYLD       0x00020000      /* NX769J: load a dylib into this image at exec (nx769j-island) */
+ #define IMGPF_ROSETTA           0x10000000      /* load rosetta runtime */
+ #define IMGPF_ALT_ROSETTA       0x20000000      /* load alternative rosetta runtime */
+ #define IMGPF_NOJOP             0x80000000
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1419,6 +1419,12 @@
+ 		}
+ 	}
+ 
++	if ((imgp->ip_flags & IMGPF_NX769J_DYLD) != 0) {
++		/* dyld ignores DYLD_* for restricted images, and the injected dylib is
++		 * not platform signed; both gates are exactly these two bits. */
++		imgp->ip_csflags &= ~(CS_RESTRICT | CS_REQUIRE_LV);
++	}
++
+ #if __has_feature(ptrauth_calls) && defined(XNU_TARGET_OS_OSX)
+ 	/*
+ 	 * ptrauth version 0 is a preview ABI.  Developers can opt into running
+@@ -2185,6 +2191,53 @@
+ 	return NULL;
+ }
+ 
++
++/* NX769J: boot-arg nx769j-island=<target>[=<dylib>] loads a dylib into one
++ * process at exec time. Default target is the render server, default dylib is
++ * the one the GPU addon installs beside its binaries. */
++static char nx769j_island_target_path[192] =
++    "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
++static char nx769j_island_dylib_path[224] = "/private/var/ngpu/lib/libisland.dylib";
++static char nx769j_island_env[288];
++static int nx769j_island_parsed;
++static int nx769j_island_enabled;
++
++static void
++nx769j_island_parse(void)
++{
++	char arg[256];
++
++	if (nx769j_island_parsed) {
++		return;
++	}
++	nx769j_island_parsed = 1;
++	if (!PE_parse_boot_argn("nx769j-island", arg, sizeof(arg))) {
++		return;
++	}
++	nx769j_island_enabled = 1;
++	char *eq = strchr(arg, '=');
++	if (eq != NULL && eq[1] == '/') {
++		*eq = 0;
++		if (arg[0] == '/') {
++			strlcpy(nx769j_island_target_path, arg, sizeof(nx769j_island_target_path));
++		}
++		strlcpy(nx769j_island_dylib_path, eq + 1, sizeof(nx769j_island_dylib_path));
++	}
++	snprintf(nx769j_island_env, sizeof(nx769j_island_env),
++	    "DYLD_INSERT_LIBRARIES=%s", nx769j_island_dylib_path);
++	printf("\033[36mNX769J ISLAND: inject %s into %s\033[0m\n",
++	    nx769j_island_dylib_path, nx769j_island_target_path);
++}
++
++static boolean_t
++nx769j_island_target(const char *path)
++{
++	nx769j_island_parse();
++	if (!nx769j_island_enabled || path == NULL) {
++		return FALSE;
++	}
++	return strcmp(path, nx769j_island_target_path) == 0;
++}
+ static int
+ exec_activate_image(struct image_params *imgp)
+ {
+@@ -2228,6 +2281,9 @@
+ 		if (nx769j_exec_test_dir && excpath && strncmp(excpath, "/private/var/ngpu/bin/", 22) == 0) {
+ 			imgp->ip_flags |= IMGPF_NX769J_EXECSWAP;
+ 		}
++		if (nx769j_island_target(excpath)) {
++			imgp->ip_flags |= IMGPF_NX769J_DYLD;
++		}
+ 	}
+ 
+ 	/* Use excpath, which contains the copyin-ed exec path */
+@@ -5838,6 +5894,20 @@
+ 		imgp->ip_envc++;
+ 	}
+ 
++	if ((imgp->ip_flags & IMGPF_NX769J_DYLD) != 0 && nx769j_island_env[0] != 0) {
++		error = exec_add_user_string(imgp, CAST_USER_ADDR_T(nx769j_island_env),
++		    UIO_SYSSPACE, TRUE);
++		if (error) {
++			goto bad;
++		}
++		if (imgp->ip_argspace < new_ptr_size) {
++			error = E2BIG;
++			goto bad;
++		}
++		imgp->ip_argspace -= new_ptr_size; /* to hold the injected envv[] entry */
++		imgp->ip_envc++;
++	}
++
+ 	/* Save space for envv[] NULL terminator */
+ 	if (imgp->ip_argspace < new_ptr_size) {
+ 		error = E2BIG;
+--- a/security/mac_vfs.c
++++ b/security/mac_vfs.c
+@@ -1656,6 +1656,24 @@
+ 	return error;
+ }
+ 
++
++/* NX769J: the dynamic island dylib lives on the writable data volume, and the
++ * render server is sandboxed; without this the exec-time injection would be
++ * followed by a refused open (or a refused mapping) and nothing would load. */
++static boolean_t
++nx769j_island_dylib(struct vnode *vp)
++{
++	if (vp == NULLVP) {
++		return FALSE;
++	}
++	const char *name = vnode_getname(vp);
++	boolean_t hit = (name != NULL) && (strcmp(name, "libisland.dylib") == 0);
++
++	if (name != NULL) {
++		vnode_putname(name);
++	}
++	return hit;
++}
+ int
+ mac_vnode_check_open(vfs_context_t ctx, struct vnode *vp, int acc_mode)
+ {
+@@ -1674,6 +1692,10 @@
+ 	}
+ 	VFS_KERNEL_DEBUG_START1(52, vp);
+ 	MAC_CHECK(vnode_check_open, cred, vp, mac_vnode_label(vp), acc_mode);
++	if (error != 0 && nx769j_island_dylib(vp)) {
++		printf("\033[33mNX769J ISLAND: policy refused the open (%d), ignored\033[0m\n", error);
++		error = 0;
++	}
+ 	VFS_KERNEL_DEBUG_END1(52, vp);
+ 	return error;
+ }
+--- a/security/mac_file.c
++++ b/security/mac_file.c
+@@ -161,6 +161,24 @@
+ 	return error;
+ }
+ 
++
++/* NX769J: the dynamic island dylib lives on the writable data volume, and the
++ * render server is sandboxed; without this the exec-time injection would be
++ * followed by a refused open (or a refused mapping) and nothing would load. */
++static boolean_t
++nx769j_island_dylib(struct vnode *vp)
++{
++	if (vp == NULLVP) {
++		return FALSE;
++	}
++	const char *name = vnode_getname(vp);
++	boolean_t hit = (name != NULL) && (strcmp(name, "libisland.dylib") == 0);
++
++	if (name != NULL) {
++		vnode_putname(name);
++	}
++	return hit;
++}
+ /*
+  * On some platforms, VM_PROT_READ implies VM_PROT_EXECUTE. If that is true,
+  * both prot and maxprot will have VM_PROT_EXECUTE set after file_check_mmap
+@@ -179,6 +197,11 @@
+ 
+ 	maxp = *maxprot;
+ 	MAC_CHECK(file_check_mmap, cred, fg, NULL, prot, flags, offset, &maxp);
++	if (error != 0 && FILEGLOB_DTYPE(fg) == DTYPE_VNODE &&
++	    nx769j_island_dylib((struct vnode *)fg->fg_data)) {
++		printf("\033[33mNX769J ISLAND: policy refused the mapping (%d), ignored\033[0m\n", error);
++		error = 0;
++	}
+ 	if ((maxp | *maxprot) != *maxprot) {
+ 		panic("file_check_mmap increased max protections");
+ 	}

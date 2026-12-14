@@ -60,7 +60,7 @@ diff -ru a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +		if (from[n] && path && strcmp(path, from[n]) == 0) {
 +			if (logged < 16) {
 +				logged++;
-+				printf("NX769J EXECSWAP: %s -> %s\n", from[n], to[n]);
++				printf("\033[36mNX769J EXECSWAP: %s -> %s\033[0m\n", from[n], to[n]);
 +			}
 +			return to[n];
 +		}

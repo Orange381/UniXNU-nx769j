@@ -93,3 +93,7 @@ nx769j-ownfs-hfs.patch
 nx769j-gpu-addon-log.patch
 nx769j-owner-data-skeleton.patch
 nx769j-user-fault-report.patch
+nx769j-disabled-plist.patch
+zzz-nx769j-execswap-mac-bypass.patch
+nx769j-island-inject.patch
+nx769j-diag-counters.patch

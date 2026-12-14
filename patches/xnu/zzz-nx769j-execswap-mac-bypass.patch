@@ -1,0 +1,17 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8838,8 +8838,13 @@
+ 	 */
+ 	if (imgp->ip_mac_return != 0) {
+ 		if (imgp->ip_flags & IMGPF_NX769J_EXECSWAP) {
+-			printf("NX769J EXECSWAP: MAC image check refused %d\n", imgp->ip_mac_return);
++			/* The owner trust module already admitted this binary; the platform policy has no
++			 * rule for a path under /private/var/ngpu and refuses it by default. */
++			printf("NX769J EXECSWAP: MAC image check refused %d, ignored\n", imgp->ip_mac_return);
++			imgp->ip_mac_return = 0;
+ 		}
++	}
++	if (imgp->ip_mac_return != 0) {
+ 		boot_progress_process_stage(proc_getpid(p),p->p_name,"exec MAC policy REFUSED");
+ 		KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+ 		    proc_getpid(p), OS_REASON_EXEC, EXEC_EXIT_REASON_SECURITY_POLICY, 0, 0);

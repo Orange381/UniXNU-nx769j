@@ -1,0 +1,80 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2192,6 +2192,13 @@
+ }
+ 
+ 
++
++/* NX769J: counters the GPU heartbeat prints.  They exist so that a bring-up
++ * question that turns up later does not need another kernel build: the answer
++ * is already on the screen. */
++volatile uint32_t nx769j_island_injected, nx769j_island_open_refused, nx769j_island_map_refused;
++volatile uint32_t nx769j_corpse_count, nx769j_corpse_last[2];
++volatile int nx769j_plist_status = -1;
+ /* NX769J: boot-arg nx769j-island=<target>[=<dylib>] loads a dylib into one
+  * process at exec time. Default target is the render server, default dylib is
+  * the one the GPU addon installs beside its binaries. */
+@@ -5907,6 +5914,7 @@
+ 		imgp->ip_argspace -= new_ptr_size; /* to hold the injected envv[] entry */
+ 		imgp->ip_envc++;
+ 	}
++	nx769j_island_injected++;
+ 
+ 	/* Save space for envv[] NULL terminator */
+ 	if (imgp->ip_argspace < new_ptr_size) {
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2025,7 +2025,14 @@
+ 			} else if (kr == KERN_TERMINATED) {
+ 				printf("Process[%d] has been terminated before it could be converted to a corpse.\n", proc_getpid(p));
+ 			} else {
+-				printf("Process[%d] crashed: %s. Too many corpses being created.\n", proc_getpid(p), p->p_comm);
++				printf("Process[%d] crashed: %s. Too many corpses being created.\n", proc_getpid(p), p->p_comm);				extern volatile uint32_t nx769j_corpse_count, nx769j_corpse_last[2];
++				nx769j_corpse_count++;
++				nx769j_corpse_last[0] = (uint32_t)proc_getpid(p);
++				nx769j_corpse_last[1] = (uint32_t)(unsigned char)p->p_comm[0] |
++				    ((uint32_t)(unsigned char)p->p_comm[1] << 8) |
++				    ((uint32_t)(unsigned char)p->p_comm[2] << 16) |
++				    ((uint32_t)(unsigned char)p->p_comm[3] << 24);
++
+ 			}
+ 			create_corpse = FALSE;
+ 		}
+--- a/security/mac_vfs.c
++++ b/security/mac_vfs.c
+@@ -1660,6 +1660,8 @@
+ /* NX769J: the dynamic island dylib lives on the writable data volume, and the
+  * render server is sandboxed; without this the exec-time injection would be
+  * followed by a refused open (or a refused mapping) and nothing would load. */
++extern volatile uint32_t nx769j_island_open_refused;
++
+ static boolean_t
+ nx769j_island_dylib(struct vnode *vp)
+ {
+@@ -1694,6 +1696,7 @@
+ 	MAC_CHECK(vnode_check_open, cred, vp, mac_vnode_label(vp), acc_mode);
+ 	if (error != 0 && nx769j_island_dylib(vp)) {
+ 		printf("\033[33mNX769J ISLAND: policy refused the open (%d), ignored\033[0m\n", error);
++		nx769j_island_open_refused++;
+ 		error = 0;
+ 	}
+ 	VFS_KERNEL_DEBUG_END1(52, vp);
+--- a/security/mac_file.c
++++ b/security/mac_file.c
+@@ -165,6 +165,8 @@
+ /* NX769J: the dynamic island dylib lives on the writable data volume, and the
+  * render server is sandboxed; without this the exec-time injection would be
+  * followed by a refused open (or a refused mapping) and nothing would load. */
++extern volatile uint32_t nx769j_island_map_refused;
++
+ static boolean_t
+ nx769j_island_dylib(struct vnode *vp)
+ {
+@@ -200,6 +202,7 @@
+ 	if (error != 0 && FILEGLOB_DTYPE(fg) == DTYPE_VNODE &&
+ 	    nx769j_island_dylib((struct vnode *)fg->fg_data)) {
+ 		printf("\033[33mNX769J ISLAND: policy refused the mapping (%d), ignored\033[0m\n", error);
++		nx769j_island_map_refused++;
+ 		error = 0;
+ 	}
+ 	if ((maxp | *maxprot) != *maxprot) {

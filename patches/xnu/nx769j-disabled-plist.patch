@@ -1,0 +1,74 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8032,6 +8032,71 @@
+ 		}
+ 		printf("NX769J: skeleton ok %d fail %d first_err %d\n", nx_ok, nx_fail, nx_first);
+ 	}
++
++	{
++		/* NX769J: the jobs below never work on this board (no baseband, no
++		 * camera pipeline, no media engine), and launchd keeps respawning them:
++		 * every crash prints a line, and after a few deaths it prints
++		 * "Too many corpses being created", which buries the whole console.
++		 * launchd reads its disabled set from this plist and nowhere else --
++		 * a Disabled key inside a job plist is ignored on iOS 16 -- so write
++		 * the set here, after the volume is mounted and before launchd runs. */
++		static const char nx_dead_plist[] =
++		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++		"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
++		"<plist version=\"1.0\">\n"
++		"<dict>\n"
++		"	<key>com.apple.CommCenter</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.CommCenterMobileHelper</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.CommCenterRootHelper</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.mediaserverd</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.audio.coreaudiod</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.bluetoothd</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.accessoryd</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.nearbyd</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.AuthenticationServicesCore.AuthenticationServicesAgent</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.Safari.History</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.Safari.passwordbreachd</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.SafariBookmarksSyncAgent</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.WebBookmarks.webbookmarksd</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.dietapplecamerad</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.dietappleh13camerad</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.safarifetcherd</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.sntpd</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.webinspectord</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.webkit.adattributiond</key>\n"
++		"	<true/>\n"
++		"	<key>com.apple.webkit.webpushd</key>\n"
++		"	<true/>\n"
++		"</dict>\n"
++		"</plist>\n"
++		"";
++		vfs_context_t nx_pctx = vfs_context_current();
++		int nx_perr = native_gpu_addon_write(
++		    "/private/var/db/com.apple.xpc.launchd/disabled.plist",
++		    (const uint8_t *)nx_dead_plist, sizeof (nx_dead_plist) - 1, 0600, nx_pctx);
++		printf("\033[%dmNX769J: launchd disabled.plist write %d (%lu bytes)\033[0m\n", nx_perr ? 31 : 32, nx_perr,
++		    (unsigned long)(sizeof (nx_dead_plist) - 1));
++		nx769j_plist_status = nx_perr;
++	}
+ 	{
+ 		/* NX769J: the Data seed ships no /var/db/timezone, and neither tzinit nor
+ 		 * launchd creates that mount point: on a restored device the installer
